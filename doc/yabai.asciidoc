@@ -617,6 +617,10 @@ yabai -m query '<COMMAND>' ['<PROPERTIES>'] ['<ARGUMENT>']
 COMMAND
 ^^^^^^^
 
+*--sip-preflight*::
+    Check the SIP workspace switcher's desktop snapshot and Accessibility providers without opening Mission Control or switching Spaces. +
+    Reports the first failed check; a pass does not verify actual workspace switching.
+
 *--displays*::
     Retrieve information about displays.
 

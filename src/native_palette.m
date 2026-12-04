@@ -129,9 +129,10 @@ void native_palette_configure_table(NSTableView *table)
 
 - (void)dealloc
 {
+    // _iconView is alloc-inited (owned by this ivar); _titleField/_contextField
+    // are autoreleased labels owned only by the subview tree, so releasing them
+    // here would over-release. The superview owns every addSubview reference.
     [_iconView release];
-    [_titleField release];
-    [_contextField release];
     [super dealloc];
 }
 

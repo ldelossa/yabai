@@ -188,6 +188,15 @@ TEST_FUNC(native_palette_capped_lists_scroll_after_layout, {
     }
 })
 
+TEST_FUNC(native_palette_row_view_teardown, {
+    @autoreleasepool {
+        // A standalone row view owns alloc-inited ivars but borrows autoreleased
+        // label subviews; teardown must not over-release them.
+        native_palette_row_view *view = [[native_palette_row_view alloc] initWithFrame:NSMakeRect(0, 0, 320, 30)];
+        [view release];
+    }
+})
+
 TEST_FUNC(native_palette_shrinks_back_to_two_rows, {
     @autoreleasepool {
         enum modal_style saved = modal_style_current();

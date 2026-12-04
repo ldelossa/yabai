@@ -130,6 +130,44 @@ static void sip_mc_test_tree(struct sip_mc_tree *tree, bool dock)
     sip_mc_test_add(tree, list, SIP_MC_BUTTON, "");
 }
 
+TEST_FUNC(sip_focus_empty_space_uuid_uses_numeric_identity, {
+    struct sip_focus_world world = sip_test_world();
+    world.spaces[0].uuid[0] = '\0'; // macOS 27.2.1 initial desktop.
+    TEST_CHECK(sip_focus_world_valid(&world), true);
+    struct sip_focus_world changed = world;
+    changed.spaces[1].uuid[0] = '\0';
+    TEST_CHECK(sip_focus_world_valid(&changed), true); // Multiple absent UUIDs are not duplicates.
+    TEST_CHECK(sip_focus_topology_equal(&world, &changed), false); // Losing a known UUID still cancels.
+    changed = world;
+    struct sip_focus_space first = changed.spaces[0];
+    changed.spaces[0] = changed.spaces[1];
+    changed.spaces[1] = first;
+    TEST_CHECK(sip_focus_topology_equal(&world, &changed), false);
+    changed = world;
+    changed.spaces[1].id = changed.spaces[0].id;
+    TEST_CHECK(sip_focus_world_valid(&changed), false);
+    changed = world;
+    strcpy(changed.spaces[0].uuid, changed.spaces[1].uuid);
+    TEST_CHECK(sip_focus_world_valid(&changed), false);
+    struct sip_mc_tree *tree = calloc(1, sizeof(*tree));
+    TEST_CHECK(tree != NULL, true);
+    if (tree) {
+        struct sip_mc_match match = {0};
+        sip_mc_test_tree(tree, false);
+        TEST_CHECK(sip_mc_map_target(tree, &world, 3, &match), SIP_MC_READY);
+        TEST_CHECK((int)match.ordinal, 0);
+        TEST_CHECK(sip_mc_map_target(tree, &world, 20, &match), SIP_MC_READY);
+        TEST_CHECK((int)match.ordinal, 1);
+        free(tree);
+    }
+    struct sip_focus_fake fake = sip_focus_fake_new();
+    fake.world = world;
+    struct sip_focus_ops ops = sip_focus_fake_ops(&fake);
+    struct sip_focus_controller controller = {0};
+    TEST_CHECK(sip_focus_begin(&controller, &ops, 3, sip_focus_fake_done, &fake), SIP_FOCUS_COMPLETE);
+    TEST_CHECK(fake.opens + fake.presses + fake.cancels, 0);
+})
+
 TEST_FUNC(sip_focus_world_and_ax_identity_mapping, {
     struct sip_focus_world world = sip_test_world();
     TEST_CHECK(sip_focus_world_valid(&world), true);
@@ -215,7 +253,18 @@ TEST_FUNC(sip_focus_preflight_preserves_user_mission_control, {
     struct sip_focus_controller controller = {0};
     fake.world.trusted = false;
     TEST_CHECK(sip_focus_begin(&controller, &ops, 20, sip_focus_fake_done, &fake), SIP_FOCUS_FAILED);
+    TEST_CHECK(strstr(controller.error, "not trusted for Accessibility") != NULL, true);
     fake.world.trusted = true;
+    uint64_t saved = fake.world.spaces[1].id;
+    fake.world.spaces[1].id = 0;
+    TEST_CHECK(sip_focus_begin(&controller, &ops, 20, sip_focus_fake_done, &fake), SIP_FOCUS_FAILED);
+    TEST_CHECK(strcmp(controller.error, "Invalid numeric Space ID."), 0);
+    fake.world.spaces[1].id = saved;
+    struct sip_focus_space original = fake.world.spaces[1];
+    memset(fake.world.spaces[1].uuid, 'x', sizeof(fake.world.spaces[1].uuid));
+    TEST_CHECK(sip_focus_begin(&controller, &ops, 20, sip_focus_fake_done, &fake), SIP_FOCUS_FAILED);
+    TEST_CHECK(strcmp(controller.error, "Invalid Space UUID string."), 0);
+    fake.world.spaces[1] = original;
     TEST_CHECK(sip_focus_begin_on_display(&controller, &ops, 20, 2, sip_focus_fake_done, &fake), SIP_FOCUS_FAILED);
     fake.world.mission_control = true;
     TEST_CHECK(sip_focus_begin(&controller, &ops, 20, sip_focus_fake_done, &fake), SIP_FOCUS_FAILED);
@@ -225,7 +274,9 @@ TEST_FUNC(sip_focus_preflight_preserves_user_mission_control, {
     TEST_CHECK(sip_focus_begin(&controller, &ops, 20, sip_focus_fake_done, &fake), SIP_FOCUS_FAILED);
     fake.world.spaces[1].user = true;
     fake.capture_ok = false;
+    strcpy(fake.world.diagnostic, "WindowManager AX root children (-25204).");
     TEST_CHECK(sip_focus_begin(&controller, &ops, 20, sip_focus_fake_done, &fake), SIP_FOCUS_FAILED);
+    TEST_CHECK(strcmp(controller.error, fake.world.diagnostic), 0);
     TEST_CHECK(fake.opens + fake.presses + fake.cancels + fake.completions, 0);
 })
 
@@ -290,6 +341,49 @@ TEST_FUNC(sip_focus_timeouts_rejection_and_stale_generations, {
     TEST_CHECK(fake.success, false);
     TEST_CHECK(fake.releases, 1);
     TEST_CHECK(fake.cancels, 1);
+})
+
+TEST_FUNC(sip_focus_observes_arrival_after_later_input, {
+    struct sip_focus_fake fake = sip_focus_fake_new();
+    struct sip_focus_ops ops = sip_focus_fake_ops(&fake);
+    struct sip_focus_controller controller = {0};
+    TEST_CHECK(sip_focus_begin(&controller, &ops, 20, sip_focus_fake_done, &fake), SIP_FOCUS_PENDING);
+    sip_focus_observe(&controller, controller.generation);
+    TEST_CHECK(fake.presses, 1);
+
+    ++fake.world.input;
+    sip_focus_observe(&controller, controller.generation);
+    TEST_CHECK(fake.completions, 0);
+    fake.capture_ok = false;
+    fake.world.input_raced_capture = true;
+    sip_focus_observe(&controller, controller.generation);
+    TEST_CHECK(fake.completions, 0);
+    fake.capture_ok = true;
+    fake.world.input_raced_capture = false;
+    fake.world.displays[0].visible = 20;
+    fake.world.mission_control = false;
+    sip_focus_observe(&controller, controller.generation);
+    TEST_CHECK(fake.success, true);
+    TEST_CHECK(fake.completions, 1);
+    TEST_CHECK(fake.presses, 1);
+    TEST_CHECK(fake.cancels, 0);
+})
+
+TEST_FUNC(sip_focus_after_press_input_preserves_mission_control_on_timeout, {
+    struct sip_focus_fake fake = sip_focus_fake_new();
+    struct sip_focus_ops ops = sip_focus_fake_ops(&fake);
+    struct sip_focus_controller controller = {0};
+    TEST_CHECK(sip_focus_begin(&controller, &ops, 20, sip_focus_fake_done, &fake), SIP_FOCUS_PENDING);
+    sip_focus_observe(&controller, controller.generation);
+    TEST_CHECK(fake.presses, 1);
+    ++fake.world.input;
+    fake.now = controller.deadline;
+    sip_focus_observe(&controller, controller.generation);
+    TEST_CHECK(fake.success, false);
+    TEST_CHECK(fake.completions, 1);
+    TEST_CHECK(strstr(fake.message, "Timed out") != NULL, true);
+    TEST_CHECK(fake.presses, 1);
+    TEST_CHECK(fake.cancels, 0);
 })
 
 TEST_FUNC(sip_focus_rechecks_after_locating_before_press, {

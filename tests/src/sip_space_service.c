@@ -69,6 +69,36 @@ static void sip_service_arrive(struct sip_service_fixture *fixture)
     sip_space_focus_notify();
 }
 
+TEST_FUNC(sip_service_preflight_query_never_opens_mission_control, {
+    struct sip_service_fixture fixture = {0};
+    sip_service_setup(&fixture);
+    FILE *rsp = tmpfile();
+    TEST_CHECK(rsp != NULL, true);
+    if (rsp) {
+        struct token domain = {0};
+        char command[] = "--sip-preflight\0";
+        handle_domain_query(rsp, domain, command);
+        fixture.fake.capture_ok = false;
+        strcpy(fixture.fake.world.diagnostic, "WindowManager AX root children (-25204).");
+        handle_domain_query(rsp, domain, command);
+        int reads = fixture.fake.reads;
+        sip_fallbacks_begin_operation();
+        handle_domain_query(rsp, domain, command);
+        sip_fallbacks_end_operation();
+        TEST_CHECK(fixture.fake.reads, reads);
+        rewind(rsp);
+        char output[512] = {0};
+        fread(output, 1, sizeof(output) - 1, rsp);
+        TEST_CHECK(strstr(output, "Preflight OK") != NULL, true);
+        TEST_CHECK(strstr(output, fixture.fake.world.diagnostic) != NULL, true);
+        TEST_CHECK(strstr(output, "operation is pending") != NULL, true);
+        fclose(rsp);
+    }
+    TEST_CHECK(fixture.fake.opens + fixture.fake.presses + fixture.fake.cancels + sip_service_schedules, 0);
+    TEST_CHECK(sip_fallbacks_busy(), false);
+    sip_service_cleanup(&fixture);
+})
+
 TEST_FUNC(sip_service_reserves_mode_and_coalesces_notifications, {
     struct sip_service_fixture fixture = {0};
     sip_service_setup(&fixture);

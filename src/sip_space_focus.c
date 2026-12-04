@@ -30,31 +30,52 @@ static bool sip_focus_rect_equal(struct sip_focus_rect a, struct sip_focus_rect 
     return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h;
 }
 
-bool sip_focus_world_valid(const struct sip_focus_world *world)
+const char *sip_focus_world_issue(const struct sip_focus_world *world)
 {
-    if (!world || !world->display_count || world->display_count > SIP_FOCUS_MAX_DISPLAYS ||
-        !world->space_count || world->space_count > SIP_FOCUS_MAX_SPACES || world->provider_count > SIP_FOCUS_MAX_PROVIDERS) return false;
+    if (!world) return "Missing desktop snapshot.";
+    if (!world->display_count || world->display_count > SIP_FOCUS_MAX_DISPLAYS) return "Invalid active display count.";
+    if (!world->space_count || world->space_count > SIP_FOCUS_MAX_SPACES) return "Invalid Space count.";
+    if (world->provider_count > SIP_FOCUS_MAX_PROVIDERS) return "Too many Mission Control providers.";
     for (size_t i = 0; i < world->provider_count; ++i) {
-        if (!world->providers[i]) return false;
-        for (size_t j = 0; j < i; ++j) if (world->providers[j] == world->providers[i]) return false;
+        if (!world->providers[i]) return "Missing Mission Control provider PID.";
+        for (size_t j = 0; j < i; ++j) if (world->providers[j] == world->providers[i]) return "Duplicate Mission Control provider PID.";
     }
     for (size_t i = 0; i < world->display_count; ++i) {
         const struct sip_focus_display *display = &world->displays[i];
-        if (!display->id || !sip_focus_uuid_valid(display->uuid) || !sip_focus_rect_valid(display->bounds)) return false;
+        if (!display->id || !sip_focus_uuid_valid(display->uuid)) return "Missing display identity.";
+        if (!sip_focus_rect_valid(display->bounds)) return "Invalid display bounds.";
         for (size_t j = 0; j < i; ++j) {
-            if (world->displays[j].id == display->id || !strcmp(world->displays[j].uuid, display->uuid)) return false;
+            if (world->displays[j].id == display->id || !strcmp(world->displays[j].uuid, display->uuid)) return "Duplicate display identity.";
         }
         int index = sip_focus_space_index(world, display->visible);
-        if (index < 0 || world->spaces[index].display != display->id) return false;
+        if (index < 0 || world->spaces[index].display != display->id) return "Visible Space does not match its display.";
     }
     for (size_t i = 0; i < world->space_count; ++i) {
         const struct sip_focus_space *space = &world->spaces[i];
-        if (!space->id || !sip_focus_uuid_valid(space->uuid) || sip_focus_display_index(world, space->display) < 0) return false;
+        if (!space->id || space->id > INT64_MAX) return "Invalid numeric Space ID.";
+        // On some systems the first desktop has a positive managed ID but an
+        // explicitly empty UUID. Track it by ID in the ordered display snapshot.
+        if (!memchr(space->uuid, '\0', sizeof(space->uuid))) return "Invalid Space UUID string.";
+        if (sip_focus_display_index(world, space->display) < 0) return "Space does not match an active display.";
         for (size_t j = 0; j < i; ++j) {
-            if (world->spaces[j].id == space->id || !strcmp(world->spaces[j].uuid, space->uuid)) return false;
+            if (world->spaces[j].id == space->id ||
+                (space->uuid[0] && !strcmp(world->spaces[j].uuid, space->uuid))) return "Duplicate Space identity.";
         }
     }
-    return sip_focus_display_index(world, world->active_display) >= 0;
+    return sip_focus_display_index(world, world->active_display) >= 0 ? NULL : "Menu-bar display is not active.";
+}
+
+bool sip_focus_world_valid(const struct sip_focus_world *world)
+{
+    return sip_focus_world_issue(world) == NULL;
+}
+
+static const char *sip_focus_capture_issue(const struct sip_focus_world *world, bool captured)
+{
+    if (!captured && *world->diagnostic) return world->diagnostic;
+    if (!world->trusted) return "Yabai is not trusted for Accessibility.";
+    if (!captured) return "Desktop snapshot could not be read.";
+    return sip_focus_world_issue(world);
 }
 
 bool sip_focus_topology_equal(const struct sip_focus_world *a, const struct sip_focus_world *b)
@@ -178,8 +199,10 @@ enum sip_focus_result sip_focus_begin_on_display(struct sip_focus_controller *co
         return SIP_FOCUS_FAILED;
     }
     struct sip_focus_world world = {0};
-    if (!ops->capture(ops->context, &world) || !sip_focus_world_valid(&world) || !world.trusted) {
-        snprintf(controller->error, sizeof(controller->error), "Cannot inspect the desktop; Accessibility permission and valid Space identities are required.");
+    bool captured = ops->capture(ops->context, &world);
+    const char *issue = sip_focus_capture_issue(&world, captured);
+    if (issue) {
+        snprintf(controller->error, sizeof(controller->error), "%s", issue);
         return SIP_FOCUS_FAILED;
     }
     int index = sip_focus_space_index(&world, sid);
@@ -199,7 +222,7 @@ enum sip_focus_result sip_focus_begin_on_display(struct sip_focus_controller *co
     }
     controller->ops = *ops;
     controller->initial = world;
-    controller->pressed = controller->opened = false;
+    controller->pressed = controller->opened = controller->input_after_press = false;
     controller->target = (struct sip_focus_target){0};
     uint64_t now = ops->now(ops->context);
     if (now > UINT64_MAX - SIP_FOCUS_TIMEOUT_NS) {
@@ -228,24 +251,39 @@ void sip_focus_observe(struct sip_focus_controller *controller, uint64_t generat
 {
     if (!controller || !controller->active || generation != controller->generation) return;
     struct sip_focus_world world = {0};
-    if (!controller->ops.capture(controller->ops.context, &world) || !world.trusted || !sip_focus_topology_equal(&controller->initial, &world)) {
-        sip_focus_finish(controller, false, "Desktop identity, topology or permission changed during switching.", false);
+    bool captured = controller->ops.capture(controller->ops.context, &world);
+    bool deadline_reached = controller->ops.now(controller->ops.context) >= controller->deadline;
+    // After AXPress, the selection is already in flight. Input may corrupt a
+    // sample or take ownership of Mission Control, but it cannot cancel that press.
+    if (controller->pressed && !captured && world.input_raced_capture) {
+        controller->input_after_press = true;
+        if (deadline_reached) sip_focus_finish(controller, false, "Desktop arrival could not be verified after selection.", false);
         return;
     }
-    if (world.input != controller->initial.input) {
+    const char *issue = sip_focus_capture_issue(&world, captured);
+    if (issue || !sip_focus_topology_equal(&controller->initial, &world)) {
+        sip_focus_finish(controller, false, issue ? issue : "Desktop topology changed during switching.", false);
+        return;
+    }
+    bool input_changed = world.input != controller->initial.input;
+    if (controller->pressed) {
+        controller->input_after_press |= input_changed;
+        if (!controller->ops.alive(controller->ops.context, &controller->target)) {
+            sip_focus_finish(controller, false, "Mission Control provider restarted during switching.", false);
+        } else if (!deadline_reached && sip_focus_arrived(controller, &world) && !world.mission_control) {
+            sip_focus_finish(controller, true, "", false);
+        } else if (deadline_reached) {
+            sip_focus_finish(controller, false, "Timed out waiting for the requested desktop.",
+                             world.mission_control && !controller->input_after_press);
+        }
+        return;
+    }
+    if (input_changed) {
         sip_focus_finish(controller, false, "Workspace switch cancelled by user activity.", false);
         return;
     }
-    if (controller->ops.now(controller->ops.context) >= controller->deadline) {
+    if (deadline_reached) {
         sip_focus_finish(controller, false, "Timed out waiting for the requested desktop.", world.mission_control);
-        return;
-    }
-    if (controller->pressed) {
-        if (!controller->ops.alive(controller->ops.context, &controller->target)) {
-            sip_focus_finish(controller, false, "Mission Control provider restarted during switching.", false);
-        } else if (sip_focus_arrived(controller, &world) && !world.mission_control) {
-            sip_focus_finish(controller, true, "", false);
-        }
         return;
     }
     for (size_t i = 0; i < world.display_count; ++i) {
@@ -266,10 +304,11 @@ void sip_focus_observe(struct sip_focus_controller *controller, uint64_t generat
         return;
     }
     struct sip_focus_world fresh = {0};
-    if (!controller->ops.capture(controller->ops.context, &fresh) || !fresh.trusted ||
-        !sip_focus_topology_equal(&world, &fresh) || fresh.input != world.input || !fresh.mission_control ||
+    captured = controller->ops.capture(controller->ops.context, &fresh);
+    issue = sip_focus_capture_issue(&fresh, captured);
+    if (issue || !sip_focus_topology_equal(&world, &fresh) || fresh.input != world.input || !fresh.mission_control ||
         fresh.active_display != world.active_display) {
-        sip_focus_finish(controller, false, "Desktop state changed before the selection action.", false);
+        sip_focus_finish(controller, false, issue ? issue : "Desktop state changed before the selection action.", false);
         return;
     }
     for (size_t i = 0; i < fresh.display_count; ++i) {

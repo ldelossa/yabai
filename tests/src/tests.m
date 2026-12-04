@@ -28,6 +28,7 @@ typedef TEST_SIG(function);
 #include "modal_style.c"
 #include "native_palette_layout.c"
 #include "native_rename.c"
+#include "workspace_chooser_refresh.c"
 
 #define TEST_ENTRY(name) { #name, test_##name },
 #define TEST_LIST                                              \
@@ -61,12 +62,15 @@ typedef TEST_SIG(function);
     TEST_ENTRY(sip_policy_rejects_before_layout_or_metadata_changes) \
     TEST_ENTRY(sip_policy_config_and_legacy_selector_gating)      \
     TEST_ENTRY(sip_policy_mode_changes_require_restored_idle_stacks) \
+    TEST_ENTRY(sip_focus_empty_space_uuid_uses_numeric_identity) \
     TEST_ENTRY(sip_focus_world_and_ax_identity_mapping)          \
     TEST_ENTRY(sip_focus_only_observed_arrival_completes)         \
     TEST_ENTRY(sip_focus_preflight_preserves_user_mission_control) \
     TEST_ENTRY(sip_focus_cancels_on_input_topology_and_provider_changes) \
     TEST_ENTRY(sip_focus_timeouts_rejection_and_stale_generations) \
     TEST_ENTRY(sip_focus_rechecks_after_locating_before_press)    \
+    TEST_ENTRY(sip_focus_observes_arrival_after_later_input)      \
+    TEST_ENTRY(sip_focus_after_press_input_preserves_mission_control_on_timeout) \
     TEST_ENTRY(sip_scratch_waits_for_placement_then_visibility)   \
     TEST_ENTRY(sip_scratch_partial_or_unavailable_move_never_restores) \
     TEST_ENTRY(sip_scratch_failed_write_rolls_back_attempted_members) \
@@ -78,6 +82,7 @@ typedef TEST_SIG(function);
     TEST_ENTRY(sip_scratch_native_ui_generation_and_disconnected_failure) \
     TEST_ENTRY(sip_scratch_native_commit_waits_and_preserves_restore_frames) \
     TEST_ENTRY(sip_scratch_native_reused_identity_and_late_events_are_fenced) \
+    TEST_ENTRY(sip_service_preflight_query_never_opens_mission_control) \
     TEST_ENTRY(sip_service_reserves_mode_and_coalesces_notifications) \
     TEST_ENTRY(sip_service_native_completion_respects_ui_owner)   \
     TEST_ENTRY(sip_service_cli_socket_stays_open_until_observed_result) \
@@ -88,6 +93,7 @@ typedef TEST_SIG(function);
     TEST_ENTRY(sa_capability_preflight)                         \
     TEST_ENTRY(sa_handshake_socket_errors)                      \
     TEST_ENTRY(space_workflow_create_lifecycle)                 \
+    TEST_ENTRY(space_workflow_relabel_applies_synchronously)     \
     TEST_ENTRY(osax_pattern_bounds_and_uniqueness)              \
     TEST_ENTRY(osax_profile_and_pointer_decode)                 \
     TEST_ENTRY(osax_beta_profiles_are_strict)                    \
@@ -96,6 +102,7 @@ typedef TEST_SIG(function);
     TEST_ENTRY(modal_style_width_metrics)                        \
     TEST_ENTRY(modal_style_list_height_bounds)                   \
     TEST_ENTRY(modal_style_state_wrappers)                      \
+    TEST_ENTRY(native_palette_row_view_teardown)                \
     TEST_ENTRY(native_palette_short_lists_fit_after_layout)     \
     TEST_ENTRY(native_palette_inset_negative_control)           \
     TEST_ENTRY(native_palette_capped_lists_scroll_after_layout)  \
@@ -103,7 +110,8 @@ typedef TEST_SIG(function);
     TEST_ENTRY(native_rename_inline_controls_fit)                \
     TEST_ENTRY(native_rename_errors_scroll_and_shrink)           \
     TEST_ENTRY(native_rename_actions_and_teardown)                \
-    TEST_ENTRY(native_rename_controller_routes_keys)
+    TEST_ENTRY(native_rename_controller_routes_keys)            \
+    TEST_ENTRY(workspace_chooser_refreshes_labels_without_reopening)
 
 static struct {
     char *name;

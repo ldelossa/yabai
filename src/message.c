@@ -196,6 +196,7 @@ extern bool g_verbose;
 /* ----------------------------------------------------------------------------- */
 
 /* --------------------------------DOMAIN QUERY--------------------------------- */
+#define COMMAND_QUERY_SIP_PREFLIGHT "--sip-preflight"
 #define COMMAND_QUERY_DISPLAYS "--displays"
 #define COMMAND_QUERY_SPACES   "--spaces"
 #define COMMAND_QUERY_WINDOWS  "--windows"
@@ -2740,7 +2741,15 @@ static void handle_domain_query(FILE *rsp, struct token domain, char *message)
     TIME_FUNCTION;
 
     struct token command = get_token(&message);
-    if (token_equals(command, COMMAND_QUERY_DISPLAYS)) {
+    if (token_equals(command, COMMAND_QUERY_SIP_PREFLIGHT)) {
+        if (token_is_valid(get_token(&message))) {
+            daemon_fail(rsp, "--sip-preflight does not take arguments.\n");
+            return;
+        }
+        char detail[160];
+        if (sip_space_focus_preflight(detail, sizeof(detail))) fprintf(rsp, "%s\n", detail);
+        else daemon_fail(rsp, "%s\n", detail);
+    } else if (token_equals(command, COMMAND_QUERY_DISPLAYS)) {
         struct properties properties = parse_properties(rsp, get_token(&message), display_property_val, display_property_str, array_count(display_property_str));
         if (properties.did_error) return;
 

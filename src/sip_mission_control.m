@@ -4,12 +4,14 @@ extern struct event_loop g_event_loop;
 extern int g_connection;
 
 struct sip_native_context { bool requested; uint64_t capture_input; };
+struct sip_native_failure { const char *reason; AXError status; };
 struct sip_native_tree {
     struct sip_mc_tree model;
     AXUIElementRef refs[SIP_MC_MAX_NODES];
     NSRunningApplication *application;
     bool visible;
     uint64_t deadline;
+    struct sip_native_failure failure;
 };
 struct sip_native_selection {
     struct sip_native_tree *tree;
@@ -48,11 +50,12 @@ static CFTypeRef sip_native_attribute(AXUIElementRef ref, CFStringRef name)
     return NULL;
 }
 
-static bool sip_native_children(AXUIElementRef ref, CFArrayRef *children)
+static bool sip_native_children(AXUIElementRef ref, CFArrayRef *children, AXError *status)
 {
     *children = NULL;
     CFTypeRef value = NULL;
     AXError error = AXUIElementCopyAttributeValue(ref, kAXChildrenAttribute, &value);
+    if (status) *status = error;
     if (error == kAXErrorNoValue || error == kAXErrorAttributeUnsupported) {
         if (value) CFRelease(value);
         return true;
@@ -84,8 +87,10 @@ static void sip_native_tree_free(struct sip_native_tree *tree)
 
 static int sip_native_node(struct sip_native_tree *tree, AXUIElementRef ref, int parent, const char *identifier)
 {
-    if (sip_native_now(NULL) >= tree->deadline || tree->model.count >= SIP_MC_MAX_NODES ||
-        !ref || CFGetTypeID(ref) != AXUIElementGetTypeID()) return -1;
+    if (sip_native_now(NULL) >= tree->deadline) tree->failure.reason = "scan timed out";
+    else if (tree->model.count >= SIP_MC_MAX_NODES) tree->failure.reason = "node limit";
+    else if (!ref || CFGetTypeID(ref) != AXUIElementGetTypeID()) tree->failure.reason = "invalid element";
+    if (tree->failure.reason) return -1;
     AXUIElementSetMessagingTimeout(ref, 0.03f);
     size_t index = tree->model.count++;
     struct sip_mc_node *node = &tree->model.nodes[index];
@@ -124,20 +129,25 @@ static int sip_native_node(struct sip_native_tree *tree, AXUIElementRef ref, int
 
 static bool sip_native_subtree(struct sip_native_tree *tree, AXUIElementRef ref, int parent, const char *identifier, int depth)
 {
-    if (depth > 5) return false;
+    if (depth > 5) { tree->failure.reason = "depth limit"; return false; }
     int index = sip_native_node(tree, ref, parent, identifier);
     if (index < 0) return false;
     bool list = !strcmp(identifier, "mc.spaces.list");
     CFArrayRef children = NULL;
-    if (!sip_native_children(ref, &children)) return false;
+    AXError status;
+    if (!sip_native_children(ref, &children, &status)) {
+        tree->failure.reason = parent < 0 ? "root children" : "Mission Control children";
+        tree->failure.status = status;
+        return false;
+    }
     bool success = true;
     CFIndex count = children ? CFArrayGetCount(children) : 0;
     if (!strcmp(identifier, "mc") && count) tree->visible = true;
     if (!strcmp(identifier, "mc.display")) tree->visible = true;
     for (CFIndex i = 0; i < count; ++i) {
-        if (sip_native_now(NULL) >= tree->deadline) { success = false; break; }
+        if (sip_native_now(NULL) >= tree->deadline) { tree->failure.reason = "scan timed out"; success = false; break; }
         AXUIElementRef child = (AXUIElementRef)CFArrayGetValueAtIndex(children, i);
-        if (CFGetTypeID(child) != AXUIElementGetTypeID()) { success = false; break; }
+        if (CFGetTypeID(child) != AXUIElementGetTypeID()) { tree->failure.reason = "invalid child"; success = false; break; }
         AXUIElementSetMessagingTimeout(child, 0.03f);
         if (list) {
             if (sip_native_node(tree, child, index, "") < 0) { success = false; break; }
@@ -156,18 +166,31 @@ static bool sip_native_subtree(struct sip_native_tree *tree, AXUIElementRef ref,
     return success;
 }
 
-static struct sip_native_tree *sip_native_tree_copy(NSRunningApplication *application)
+static struct sip_native_tree *sip_native_tree_copy(NSRunningApplication *application, struct sip_native_failure *failure)
 {
-    if (!application || [application isTerminated] || [application processIdentifier] <= 0) return NULL;
+    if (!application || [application isTerminated] || [application processIdentifier] <= 0) {
+        if (failure) failure->reason = "provider unavailable";
+        return NULL;
+    }
     struct sip_native_tree *tree = calloc(1, sizeof(*tree));
-    if (!tree) return NULL;
+    if (!tree) {
+        if (failure) failure->reason = "allocation failed";
+        return NULL;
+    }
     tree->application = [application retain];
     tree->model.pid = (uint32_t)[application processIdentifier];
     tree->deadline = sip_native_now(NULL) + UINT64_C(250000000);
     AXUIElementRef app = AXUIElementCreateApplication((pid_t)tree->model.pid);
     bool success = app && sip_native_subtree(tree, app, -1, "", 0);
     if (app) CFRelease(app);
-    if (!success) { sip_native_tree_free(tree); return NULL; }
+    if (!success) {
+        if (failure) {
+            *failure = tree->failure;
+            if (!failure->reason) failure->reason = "cannot create application element";
+        }
+        sip_native_tree_free(tree);
+        return NULL;
+    }
     return tree;
 }
 
@@ -179,19 +202,35 @@ static NSArray *sip_native_providers(void)
     return result;
 }
 
+static bool sip_native_capture_failed(struct sip_focus_world *world, const char *reason)
+{
+    snprintf(world->diagnostic, sizeof(world->diagnostic), "%s", reason);
+    return false;
+}
+
+static bool sip_native_validate_world(struct sip_focus_world *world)
+{
+    if (sip_native_input() != world->input) {
+        world->input_raced_capture = true;
+        return sip_native_capture_failed(world, "Input changed during desktop capture.");
+    }
+    const char *issue = sip_focus_world_issue(world);
+    return issue ? sip_native_capture_failed(world, issue) : true;
+}
+
 bool sip_desktop_capture_world(struct sip_focus_world *world)
 {
     memset(world, 0, sizeof(*world));
-    if (!AXIsProcessTrusted()) return false;
+    if (!AXIsProcessTrusted()) return sip_native_capture_failed(world, "Yabai is not trusted for Accessibility.");
     world->trusted = true;
     world->input = sip_native_input();
     CFStringRef active = display_manager_active_display_uuid();
-    if (!active) return false;
+    if (!active) return sip_native_capture_failed(world, "Missing menu-bar display identifier.");
     world->active_display = display_id(active);
     CFRelease(active);
     int count = 0;
     uint32_t *displays = display_manager_active_display_list(&count);
-    if (!displays || count <= 0 || count > SIP_FOCUS_MAX_DISPLAYS) return false;
+    if (!displays || count <= 0 || count > SIP_FOCUS_MAX_DISPLAYS) return sip_native_capture_failed(world, "Cannot list active displays.");
     world->display_count = (size_t)count;
     for (int i = 0; i < count; ++i) {
         struct sip_focus_display *display = &world->displays[i];
@@ -199,13 +238,15 @@ bool sip_desktop_capture_world(struct sip_focus_world *world)
         CFStringRef uuid = display_uuid(display->id);
         bool valid = sip_native_string(uuid, display->uuid, sizeof(display->uuid));
         if (uuid) CFRelease(uuid);
-        if (!valid) return false;
+        if (!valid) return sip_native_capture_failed(world, "Cannot read display UUID.");
         CGRect bounds = CGDisplayBounds(display->id);
         display->bounds = (struct sip_focus_rect){bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height};
         display->visible = display_space_id(display->id);
         int spaces = 0;
         uint64_t *ids = display_space_list(display->id, &spaces);
-        if (!ids || spaces <= 0 || world->space_count + (size_t)spaces > SIP_FOCUS_MAX_SPACES) return false;
+        if (!ids || spaces <= 0 || world->space_count + (size_t)spaces > SIP_FOCUS_MAX_SPACES) {
+            return sip_native_capture_failed(world, "Cannot read display Space list.");
+        }
         for (int j = 0; j < spaces; ++j) {
             struct sip_focus_space *space = &world->spaces[world->space_count++];
             space->id = ids[j];
@@ -214,13 +255,18 @@ bool sip_desktop_capture_world(struct sip_focus_world *world)
             CFStringRef name = SLSSpaceCopyName(g_connection, space->id);
             valid = sip_native_string(name, space->uuid, sizeof(space->uuid));
             if (name) CFRelease(name);
-            if (!valid) return false;
+            if (!valid) {
+                snprintf(world->diagnostic, sizeof(world->diagnostic), "Cannot read UUID for Space %llu.", (unsigned long long)space->id);
+                return false;
+            }
         }
     }
     NSArray *providers = sip_native_providers();
-    if (![providers count] || [providers count] > SIP_FOCUS_MAX_PROVIDERS) return false;
+    if (![providers count] || [providers count] > SIP_FOCUS_MAX_PROVIDERS) {
+        return sip_native_capture_failed(world, "Cannot enumerate Mission Control providers.");
+    }
     for (NSRunningApplication *app in providers) world->providers[world->provider_count++] = (uint32_t)[app processIdentifier];
-    return sip_native_input() == world->input && sip_focus_world_valid(world);
+    return sip_native_validate_world(world);
 }
 
 static bool sip_native_capture(void *context, struct sip_focus_world *world)
@@ -228,20 +274,31 @@ static bool sip_native_capture(void *context, struct sip_focus_world *world)
     struct sip_native_context *native = context;
     if (!sip_desktop_capture_world(world)) return false;
     NSArray *providers = sip_native_providers();
-    if ([providers count] != world->provider_count) return false;
+    if ([providers count] != world->provider_count) return sip_native_capture_failed(world, "Mission Control provider list changed.");
     size_t index = 0;
     for (NSRunningApplication *app in providers) {
-        if ((uint32_t)[app processIdentifier] != world->providers[index++]) return false;
-        struct sip_native_tree *tree = sip_native_tree_copy(app);
-        if (!tree) return false;
+        if ((uint32_t)[app processIdentifier] != world->providers[index++]) {
+            return sip_native_capture_failed(world, "Mission Control provider PID changed.");
+        }
+        struct sip_native_failure failure = {0};
+        struct sip_native_tree *tree = sip_native_tree_copy(app, &failure);
+        if (!tree) {
+            const char *provider = [[app bundleIdentifier] isEqualToString:@"com.apple.dock"] ? "Dock" : "WindowManager";
+            if (failure.status) {
+                snprintf(world->diagnostic, sizeof(world->diagnostic), "%s AX %s (%d).", provider, failure.reason, (int)failure.status);
+            } else {
+                snprintf(world->diagnostic, sizeof(world->diagnostic), "%s AX %s.", provider, failure.reason);
+            }
+            return false;
+        }
         world->mission_control |= tree->visible;
         sip_native_tree_free(tree);
     }
     // Cached legacy notifications are only a conservative pre-open guard.
     if (!native->requested && mission_control_is_active()) world->mission_control = true;
-    if (sip_native_input() != world->input) return false;
+    if (!sip_native_validate_world(world)) return false;
     native->capture_input = world->input;
-    return sip_focus_world_valid(world);
+    return true;
 }
 
 static bool sip_native_open(void *context)
@@ -258,7 +315,7 @@ static enum sip_mc_probe sip_native_locate(void *context, const struct sip_focus
     (void)context;
     struct sip_native_selection *selection = NULL;
     for (NSRunningApplication *app in sip_native_providers()) {
-        struct sip_native_tree *tree = sip_native_tree_copy(app);
+        struct sip_native_tree *tree = sip_native_tree_copy(app, NULL);
         if (!tree) { if (selection) { sip_native_tree_free(selection->tree); free(selection); } return SIP_MC_INVALID; }
         struct sip_mc_match match;
         enum sip_mc_probe found = sip_mc_map_target(&tree->model, world, sid, &match);
@@ -295,7 +352,7 @@ static bool sip_native_press(void *context, struct sip_focus_target *target)
     if (!sip_native_alive(context, target) || sip_native_input() != target->input) return false;
     struct sip_native_selection *selection = target->opaque;
     CFArrayRef children = NULL;
-    if (!sip_native_children(selection->tree->refs[selection->match.list_node], &children) || !children) return false;
+    if (!sip_native_children(selection->tree->refs[selection->match.list_node], &children, NULL) || !children) return false;
     bool same = (size_t)CFArrayGetCount(children) == selection->match.count &&
                 CFEqual(CFArrayGetValueAtIndex(children, (CFIndex)selection->match.ordinal), selection->tree->refs[selection->match.button_node]);
     CFRelease(children);
@@ -330,6 +387,24 @@ static struct sip_focus_ops g_sip_focus_io = {
 static struct sip_focus_controller g_sip_focus_controller;
 static bool g_sip_focus_tick_pending;
 static _Thread_local char g_sip_focus_request_error[256];
+
+bool sip_space_focus_preflight(char *message, size_t capacity)
+{
+    if (sip_fallbacks_busy()) {
+        snprintf(message, capacity, "A SIP fallback operation is pending.");
+        return false;
+    }
+    struct sip_focus_world world = {0};
+    bool captured = g_sip_focus_io.capture(g_sip_focus_io.context, &world);
+    const char *issue = sip_focus_capture_issue(&world, captured);
+    if (issue) {
+        snprintf(message, capacity, "%s", issue);
+        return false;
+    }
+    snprintf(message, capacity, "Preflight OK: %zu displays, %zu Spaces, %zu AX providers; Mission Control %s.",
+             world.display_count, world.space_count, world.provider_count, world.mission_control ? "open" : "closed");
+    return true;
+}
 
 static void sip_native_schedule(uint64_t generation)
 {

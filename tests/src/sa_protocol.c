@@ -130,3 +130,26 @@ TEST_FUNC(space_workflow_create_lifecycle, {
     TEST_CHECK(g_space_workflow_pending_create.label == NULL, true);
     TEST_CHECK(g_space_workflow_pending_create.active, false);
 })
+
+TEST_FUNC(space_workflow_relabel_applies_synchronously, {
+    extern bool g_status_island_enabled;
+    struct space_manager saved_manager = g_space_manager;
+    bool saved_island = g_status_island_enabled;
+    // Relabel publishes to the status island, which posts to an event loop that
+    // this unit binary never starts. Disable it for the label-storage assertion.
+    g_status_island_enabled = false;
+    g_space_manager = (struct space_manager){0};
+
+    TEST_CHECK(space_manager_get_label_for_space(&g_space_manager, 42) == NULL, true);
+    space_workflow_submit(COMMAND_PALETTE_NATIVE_SPACE_RELABEL, 42, "matrix");
+    struct space_label *label = space_manager_get_label_for_space(&g_space_manager, 42);
+    TEST_CHECK(label != NULL && strcmp(label->label, "matrix") == 0, true);
+
+    // Empty submission clears the same label in place without a deferred hop.
+    space_workflow_submit(COMMAND_PALETTE_NATIVE_SPACE_RELABEL, 42, "");
+    TEST_CHECK(space_manager_get_label_for_space(&g_space_manager, 42) == NULL, true);
+
+    buf_free(g_space_manager.labels);
+    g_status_island_enabled = saved_island;
+    g_space_manager = saved_manager;
+})

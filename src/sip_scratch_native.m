@@ -20,16 +20,23 @@ static bool (*g_sip_scratch_world)(struct sip_focus_world *) = sip_desktop_captu
 static void (*g_sip_scratch_clamp)(struct scratchpad *, uint32_t) = scratchpad_clamp_frame_to_display;
 static bool g_sip_scratch_tick_pending;
 static _Thread_local char g_sip_scratch_request_error[384];
+static _Thread_local char g_sip_scratch_member_error[160];
 
 static struct window *sip_scratch_native_window(struct sip_scratch_native_context *context, size_t index)
 {
     struct sip_scratch_native_member *saved = &context->members[index];
     struct window *window = window_manager_find_window(&g_window_manager, saved->wid);
     struct scratchpad *stack = window_manager_find_scratchpad_by_label(&g_window_manager, context->label);
-    if (!stack || !window || (uintptr_t)window != saved->address || !window->application ||
-        window->application->pid != saved->pid || window->application->is_hidden ||
-        memcmp(&window->application->psn, &saved->psn, sizeof(saved->psn)) ||
-        !window->ref || !CFEqual(window->ref, saved->identity) || scratchpad_index_of_member(stack, window) < 0) return NULL;
+    if (!stack) { snprintf(g_sip_scratch_member_error, sizeof(g_sip_scratch_member_error), "scratch stack disappeared"); return NULL; }
+    if (!window) { snprintf(g_sip_scratch_member_error, sizeof(g_sip_scratch_member_error), "member window %u disappeared", saved->wid); return NULL; }
+    if ((uintptr_t)window != saved->address) { snprintf(g_sip_scratch_member_error, sizeof(g_sip_scratch_member_error), "member window %u address changed", saved->wid); return NULL; }
+    if (!window->application) { snprintf(g_sip_scratch_member_error, sizeof(g_sip_scratch_member_error), "member window %u application missing", saved->wid); return NULL; }
+    if (window->application->pid != saved->pid) { snprintf(g_sip_scratch_member_error, sizeof(g_sip_scratch_member_error), "member window %u pid changed", saved->wid); return NULL; }
+    if (window->application->is_hidden) { snprintf(g_sip_scratch_member_error, sizeof(g_sip_scratch_member_error), "member window %u application hidden", saved->wid); return NULL; }
+    if (memcmp(&window->application->psn, &saved->psn, sizeof(saved->psn))) { snprintf(g_sip_scratch_member_error, sizeof(g_sip_scratch_member_error), "member window %u PSN changed", saved->wid); return NULL; }
+    if (!window->ref) { snprintf(g_sip_scratch_member_error, sizeof(g_sip_scratch_member_error), "member window %u AX ref missing", saved->wid); return NULL; }
+    if (!CFEqual(window->ref, saved->identity)) { snprintf(g_sip_scratch_member_error, sizeof(g_sip_scratch_member_error), "member window %u AX identity changed", saved->wid); return NULL; }
+    if (scratchpad_index_of_member(stack, window) < 0) { snprintf(g_sip_scratch_member_error, sizeof(g_sip_scratch_member_error), "member window %u no longer in stack", saved->wid); return NULL; }
     return window;
 }
 
@@ -37,7 +44,7 @@ static AXUIElementRef sip_scratch_bounded_ref(struct window *window)
 {
     AXUIElementRef application = AXUIElementCreateApplication(window->application->pid);
     if (!application) return NULL;
-    if (AXUIElementSetMessagingTimeout(application, 0.03f) != kAXErrorSuccess) { CFRelease(application); return NULL; }
+    if (AXUIElementSetMessagingTimeout(application, 1.0f) != kAXErrorSuccess) { CFRelease(application); return NULL; }
     CFArrayRef windows = NULL;
     AXError error = AXUIElementCopyAttributeValue(application, kAXWindowsAttribute, (CFTypeRef *)&windows);
     CFRelease(application);
@@ -47,7 +54,7 @@ static AXUIElementRef sip_scratch_bounded_ref(struct window *window)
             AXUIElementRef ref = (AXUIElementRef)CFArrayGetValueAtIndex(windows, i);
             if (CFGetTypeID(ref) == AXUIElementGetTypeID() && CFEqual(ref, window->ref)) {
                 result = (AXUIElementRef)CFRetain(ref);
-                if (AXUIElementSetMessagingTimeout(result, 0.03f) != kAXErrorSuccess) { CFRelease(result); result = NULL; }
+                if (AXUIElementSetMessagingTimeout(result, 1.0f) != kAXErrorSuccess) { CFRelease(result); result = NULL; }
                 break;
             }
         }
@@ -75,12 +82,16 @@ static bool sip_scratch_native_capture(void *opaque, struct sip_focus_world *wor
     for (size_t i = 0; i < count; ++i) {
         members[i] = (struct sip_scratch_member_state){ .wid = context->members[i].wid };
         struct window *window = sip_scratch_native_window(context, i);
-        if (!window) continue;
-        if (sip_async_now_ns() >= deadline) return false;
+        if (!window) {
+            snprintf(world->diagnostic, sizeof(world->diagnostic), "%s", g_sip_scratch_member_error);
+            return false;
+        }
+        if (sip_async_now_ns() >= deadline) { snprintf(world->diagnostic, sizeof(world->diagnostic), "scratch member capture timed out"); return false; }
         struct window proxy = *window;
         proxy.ref = context->members[i].bounded;
         members[i].identity = context->members[i].address;
         members[i].valid = g_scratchpad_io.ax_read(&proxy, &members[i].hidden);
+        if (!members[i].valid) snprintf(world->diagnostic, sizeof(world->diagnostic), "AX read failed for member window %u", context->members[i].wid);
         members[i].writable = g_scratchpad_io.ax_can_write(&proxy);
         members[i].space = g_scratchpad_io.window_space(window->id);
         members[i].sticky = g_scratchpad_io.sticky(window->id);

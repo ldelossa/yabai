@@ -191,10 +191,17 @@ void sip_scratch_observe(struct sip_scratch_controller *controller, uint64_t gen
         }
         return;
     }
-    if (!read || !world.trusted || !sip_focus_topology_equal(&controller->initial, &world) ||
-        world.input != controller->initial.input || world.active_display != controller->initial.active_display ||
-        sip_scratch_current(&world) != controller->target || world.mission_control || !sip_scratch_same_members(controller, members)) {
-        sip_scratch_fail(controller, "Scratch operation cancelled: desktop/input/permission/member identity changed.");
+    const char *issue = NULL;
+    if (!read) issue = *world.diagnostic ? world.diagnostic : "Desktop snapshot could not be read.";
+    else if (!world.trusted) issue = "Accessibility trust was lost.";
+    else if (!sip_focus_topology_equal(&controller->initial, &world)) issue = "Desktop topology changed.";
+    else if (world.input != controller->initial.input) issue = "Input changed during the scratch operation.";
+    else if (world.active_display != controller->initial.active_display) issue = "Active display changed.";
+    else if (sip_scratch_current(&world) != controller->target) issue = "Visible desktop changed.";
+    else if (world.mission_control) issue = "Mission Control opened.";
+    else if (!sip_scratch_same_members(controller, members)) issue = *world.diagnostic ? world.diagnostic : "Scratch member identity changed.";
+    if (issue) {
+        sip_scratch_fail(controller, issue);
         return;
     }
     if (now >= controller->deadline) {

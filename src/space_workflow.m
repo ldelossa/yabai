@@ -60,7 +60,7 @@ static bool space_workflow_take_created_label(uint32_t did, char **label)
     return true;
 }
 
-static char *space_workflow_copy_string(char *string)
+static char *space_workflow_copy_string(const char *string)
 {
     return string && *string ? strdup(string) : NULL;
 }
@@ -205,8 +205,27 @@ void space_workflow_present(enum command_palette_native_action action, bool nest
     event_loop_post(&g_event_loop, SPACE_WORKFLOW_REQUEST, request, 0);
 }
 
+static void space_workflow_apply_relabel(uint64_t sid, const char *text)
+{
+    uint64_t target = sid ? sid : space_manager_active_space();
+    // Apply synchronously so a chooser opened immediately after the rename
+    // reads the new label instead of the pre-rename snapshot.
+    if (text && *text) {
+        space_manager_set_label_for_space(&g_space_manager, target, space_workflow_copy_string(text));
+    } else {
+        space_manager_remove_label_for_space(&g_space_manager, target);
+    }
+}
+
 void space_workflow_submit(enum command_palette_native_action action, uint64_t sid, char *text)
 {
+    if (action == COMMAND_PALETTE_NATIVE_SPACE_RELABEL) {
+        space_workflow_apply_relabel(sid, text);
+        // Close only the still-open rename input; a chooser opened meanwhile is left alone.
+        dispatch_async(dispatch_get_main_queue(), ^{ command_palette_show_rename_success(); });
+        return;
+    }
+
     struct space_workflow_request *request = calloc(1, sizeof(struct space_workflow_request));
     request->action = action;
     request->sid = sid;
@@ -215,9 +234,6 @@ void space_workflow_submit(enum command_palette_native_action action, uint64_t s
     switch (action) {
     case COMMAND_PALETTE_NATIVE_SPACE_CHOOSE:
         request->type = sid ? SPACE_WORKFLOW_FOCUS : SPACE_WORKFLOW_CREATE_AND_FOCUS;
-        break;
-    case COMMAND_PALETTE_NATIVE_SPACE_RELABEL:
-        request->type = SPACE_WORKFLOW_RELABEL;
         break;
     case COMMAND_PALETTE_NATIVE_SPACE_LAYOUT_CYCLE:
         request->type = SPACE_WORKFLOW_LAYOUT_CYCLE;
@@ -262,17 +278,6 @@ static void space_workflow_begin_create(struct space_workflow_request *request)
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         event_loop_post(&g_event_loop, SPACE_WORKFLOW_REQUEST, timeout, 0);
     });
-}
-
-static void space_workflow_relabel(struct space_workflow_request *request)
-{
-    uint64_t sid = request->sid ? request->sid : space_manager_active_space();
-    struct space_label *existing = space_manager_get_label_for_space(&g_space_manager, sid);
-    if (existing) space_manager_remove_label_for_space(&g_space_manager, sid);
-    // The manager takes ownership of the label, so hand it a copy. The
-    // request cleanup below frees request->text after the relabel completes.
-    if (request->text && *request->text) space_manager_set_label_for_space(&g_space_manager, sid, space_workflow_copy_string(request->text));
-    space_workflow_deliver_result("", true, true);
 }
 
 enum view_type space_workflow_next_layout(enum view_type layout)
@@ -428,9 +433,6 @@ void space_workflow_handle_request(void *context)
     } break;
     case SPACE_WORKFLOW_CREATE_AND_FOCUS:
         space_workflow_begin_create(request);
-        break;
-    case SPACE_WORKFLOW_RELABEL:
-        space_workflow_relabel(request);
         break;
     case SPACE_WORKFLOW_LAYOUT_CYCLE:
         space_workflow_cycle_layout();

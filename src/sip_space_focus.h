@@ -22,7 +22,7 @@ struct sip_focus_display {
 struct sip_focus_space {
     uint64_t id;
     uint32_t display;
-    char uuid[SIP_FOCUS_UUID_SIZE];
+    char uuid[SIP_FOCUS_UUID_SIZE]; // Empty is allowed when SkyLight reports it explicitly.
     bool user;
 };
 struct sip_focus_world {
@@ -33,7 +33,8 @@ struct sip_focus_world {
     uint32_t providers[SIP_FOCUS_MAX_PROVIDERS];
     size_t provider_count;
     uint64_t input;
-    bool trusted, mission_control;
+    bool trusted, mission_control, input_raced_capture;
+    char diagnostic[128]; // Capture failure only; not part of desktop identity.
 };
 
 enum sip_mc_role { SIP_MC_OTHER, SIP_MC_GROUP, SIP_MC_LIST, SIP_MC_BUTTON };
@@ -54,6 +55,7 @@ enum sip_mc_probe { SIP_MC_INVALID = -1, SIP_MC_WAIT, SIP_MC_READY };
 struct sip_mc_match { size_t display_node, list_node, button_node, ordinal, count; };
 
 bool sip_focus_world_valid(const struct sip_focus_world *world);
+const char *sip_focus_world_issue(const struct sip_focus_world *world);
 bool sip_desktop_capture_world(struct sip_focus_world *world);
 bool sip_focus_topology_equal(const struct sip_focus_world *a, const struct sip_focus_world *b);
 enum sip_mc_probe sip_mc_map_target(const struct sip_mc_tree *tree, const struct sip_focus_world *world,
@@ -78,7 +80,7 @@ struct sip_focus_controller {
     struct sip_focus_world initial;
     struct sip_focus_target target;
     uint64_t generation, deadline, sid;
-    bool active, pressed, opened;
+    bool active, pressed, opened, input_after_press;
     sip_focus_completion done;
     void *done_context;
     char error[256];
@@ -93,6 +95,7 @@ void sip_focus_observe(struct sip_focus_controller *controller, uint64_t generat
 enum sip_focus_result sip_space_focus_request(uint64_t sid, sip_focus_completion done, void *context);
 enum sip_focus_result sip_space_focus_request_for_display(uint64_t sid, uint32_t display, sip_focus_completion done, void *context);
 const char *sip_space_focus_error(void);
+bool sip_space_focus_preflight(char *message, size_t capacity);
 void sip_space_focus_tick(uint64_t generation, bool timer);
 void sip_space_focus_notify(void);
 

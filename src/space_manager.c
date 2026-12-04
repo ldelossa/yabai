@@ -183,17 +183,22 @@ static bool space_manager_remove_label_for_space_without_refresh(struct space_ma
 bool space_manager_remove_label_for_space(struct space_manager *sm, uint64_t sid)
 {
     bool removed = space_manager_remove_label_for_space_without_refresh(sm, sid);
-    if (removed) status_island_invalidate();
+    if (removed) {
+        if (sm == &g_space_manager) command_palette_space_label_changed(sid, NULL, 0);
+        status_island_invalidate();
+    }
     return removed;
 }
 
 void space_manager_set_label_for_space(struct space_manager *sm, uint64_t sid, char *label)
 {
     space_manager_remove_label_for_space_without_refresh(sm, sid);
+    uint64_t displaced_sid = 0;
 
     for (int i = 0; i < buf_len(sm->labels); ++i) {
         struct space_label *space_label = &sm->labels[i];
         if (string_equals(space_label->label, label)) {
+            displaced_sid = space_label->sid;
             free(space_label->label);
             buf_del(sm->labels, i);
             break;
@@ -205,6 +210,7 @@ void space_manager_set_label_for_space(struct space_manager *sm, uint64_t sid, c
         .label = label
     }));
 
+    if (sm == &g_space_manager) command_palette_space_label_changed(sid, label, displaced_sid);
     status_island_invalidate();
 }
 

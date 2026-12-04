@@ -298,6 +298,36 @@ enum command_palette_content
 
 @class command_palette_controller;
 
+@interface command_palette_space_item : native_palette_item {
+    uint64_t _spaceID;
+    int _spaceIndex;
+}
+@property(assign) uint64_t spaceID;
+@property(assign) int spaceIndex;
+@end
+
+@implementation command_palette_space_item
+@synthesize spaceID = _spaceID;
+@synthesize spaceIndex = _spaceIndex;
+@end
+
+static BOOL command_palette_apply_space_label(NSArray *items, uint64_t sid, NSString *label, uint64_t displaced)
+{
+    BOOL changed = NO;
+    for (native_palette_item *item in items) {
+        if (![item isKindOfClass:[command_palette_space_item class]]) continue;
+        command_palette_space_item *space = (command_palette_space_item *)item;
+        if (space.spaceID != sid && (!displaced || space.spaceID != displaced)) continue;
+        NSString *name = space.spaceID == sid && label.length ? label :
+                         [NSString stringWithFormat:@"Space %d", space.spaceIndex];
+        if (![space.title isEqualToString:name]) {
+            space.title = name;
+            changed = YES;
+        }
+    }
+    return changed;
+}
+
 @interface command_palette_panel : NSPanel {
     command_palette_controller *_paletteController;
 }
@@ -1018,6 +1048,14 @@ static void command_palette_execute_scratchpad_hide(FILE *rsp, bool from_ui, cha
     CGFloat contentWidth = clip ? clip.bounds.size.width : (width - 12.0f);
     _tableView.frame = NSMakeRect(0, 0, contentWidth, contentHeight);
 
+    // A previously taller list can leave the clip view scrolled past the first
+    // row after the document view shrinks. Pin it back to the top so every row
+    // (including the focused Space) is visible after a rename -> chooser move.
+    if (clip) {
+        [clip scrollToPoint:NSMakePoint(0.0f, 0.0f)];
+        [scroll reflectScrolledClipView:clip];
+    }
+
     _emptyField.frame = NSMakeRect(margin, listBottom + 6.0f, width - 2.0f * margin, 18.0f);
 }
 
@@ -1374,6 +1412,7 @@ static void command_palette_execute_scratchpad_hide(FILE *rsp, bool from_ui, cha
 
 - (void)activateSelectedRow
 {
+    if (_executing) return;
     NSInteger row = _tableView.selectedRow;
     if (row < 0 || row >= (NSInteger)_filteredActions.count) return;
 
@@ -1549,11 +1588,13 @@ static void command_palette_execute_scratchpad_hide(FILE *rsp, bool from_ui, cha
                                                            space->display_index,
                                                            [NSString stringWithUTF8String:view_type_str[space->layout]]];
             NSString *category = space->focused ? @"Current" : @"";
-            native_palette_item *item = [native_palette_item itemWithTitle:title
+            command_palette_space_item *item = [command_palette_space_item itemWithTitle:title
                                                                     detail:detail
                                                                   category:category
                                                                 symbolName:@"rectangle.3.group"
                                                                       kind:NATIVE_PALETTE_ITEM_ACTION];
+            item.spaceID = space->sid;
+            item.spaceIndex = space->index;
             item.representedValue = space->index;
             [_pickerItems addObject:item];
         }
@@ -1682,11 +1723,13 @@ static void command_palette_execute_scratchpad_hide(FILE *rsp, bool from_ui, cha
             NSString *detail = [NSString stringWithFormat:@"Display %d  ·  %@  ·  %@",
                                                            space->display_index, layout, windows];
             NSString *category = space->focused ? @"Current" : @"";
-            native_palette_item *item = [native_palette_item itemWithTitle:title
+            command_palette_space_item *item = [command_palette_space_item itemWithTitle:title
                                                                     detail:detail
                                                                   category:category
                                                                 symbolName:@"rectangle.3.group"
                                                                       kind:NATIVE_PALETTE_ITEM_SPACE];
+            item.spaceID = space->sid;
+            item.spaceIndex = space->index;
             item.representedValue = space->sid;
             [_spaceItems addObject:item];
         }
@@ -1757,6 +1800,33 @@ static void command_palette_execute_scratchpad_hide(FILE *rsp, bool from_ui, cha
         _footerField.toolTip = message.length ? message : nil;
         _footerField.textColor = success ? NSColor.systemGreenColor : NSColor.systemRedColor;
     }
+}
+
+- (void)refreshSpaceLabel:(NSString *)label forSpace:(uint64_t)sid displaced:(uint64_t)displaced
+{
+    BOOL spacesChanged = command_palette_apply_space_label(_spaceItems, sid, label, displaced);
+    BOOL pickerChanged = command_palette_apply_space_label(_pickerItems, sid, label, displaced);
+    BOOL activeChanged = (_content == COMMAND_PALETTE_CONTENT_SPACES && spacesChanged) ||
+                         (_content == COMMAND_PALETTE_CONTENT_PICKER && _pickerKind == COMMAND_PALETTE_PICKER_SPACE && pickerChanged);
+    if (!activeChanged || _state != COMMAND_PALETTE_VIEW_LIST || !_panel.visible) return;
+    NSInteger row = _tableView.selectedRow;
+    native_palette_item *selected = row >= 0 && row < (NSInteger)_filteredActions.count ? [_filteredActions[row] retain] : nil;
+    [self filterActions];
+    if (selected) {
+        NSUInteger refreshed = [_filteredActions indexOfObjectIdenticalTo:selected];
+        if (refreshed != NSNotFound) {
+            [self selectPaletteRow:refreshed];
+            [self ensurePaletteRowVisible:refreshed];
+        }
+    }
+    [selected release];
+    [self resizePanelForState];
+}
+
+- (void)showRenameSuccess
+{
+    // A Save completion must not close a chooser opened while the rename was queued.
+    if (_panel.visible && [self isRenameInput]) [self showSpaceResult:@"" success:true closePanel:true];
 }
 
 - (void)showExecutionResult:(NSString *)output success:(bool)success
@@ -1946,6 +2016,22 @@ void command_palette_show_space_result(char *message, bool success, bool close_p
 {
     NSString *result = message && *message ? [NSString stringWithUTF8String:message] : @"";
     [[command_palette_controller sharedController] showSpaceResult:result success:success closePanel:close_panel];
+}
+
+void command_palette_show_rename_success(void)
+{
+    [[command_palette_controller sharedController] showRenameSuccess];
+}
+
+void command_palette_space_label_changed(uint64_t sid, const char *label, uint64_t displaced_sid)
+{
+    char *copy = label ? strdup(label) : NULL;
+    if (label && !copy) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSString *title = copy ? [NSString stringWithUTF8String:copy] : nil;
+        [[command_palette_controller sharedController] refreshSpaceLabel:title forSpace:sid displaced:displaced_sid];
+        free(copy);
+    });
 }
 
 static void command_palette_deliver_sip_ipc_result(const char *message, bool success, uint64_t generation)

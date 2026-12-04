@@ -76,5 +76,7 @@ void command_palette_show_scratchpad_label_input(void);
 void command_palette_execute_request(void *context);
 void command_palette_show_space_workflow(struct space_workflow_snapshot *snapshot);
 void command_palette_show_space_result(char *message, bool success, bool close_panel);
+void command_palette_show_rename_success(void);
+void command_palette_space_label_changed(uint64_t sid, const char *label, uint64_t displaced_sid);
 
 #endif
