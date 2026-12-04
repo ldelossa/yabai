@@ -121,8 +121,8 @@ void window_manager_apply_rule_effects_to_window(struct space_manager *sm, struc
     if (effects->sid || effects->did) {
         if (!window_is_fullscreen(window) && !space_is_fullscreen(window_space(window->id))) {
             uint64_t sid = effects->sid ? effects->sid : display_space_id(effects->did);
-            window_manager_send_window_to_space(sm, wm, window, sid, true);
-            if (rule_effects_check_flag(effects, RULE_FOLLOW_SPACE) || effects->fullscreen == RULE_PROP_ON) {
+            bool sent = window_manager_send_window_to_space(sm, wm, window, sid, true);
+            if (sent && (rule_effects_check_flag(effects, RULE_FOLLOW_SPACE) || effects->fullscreen == RULE_PROP_ON)) {
                 space_manager_focus_space(sid);
             }
         }
@@ -146,7 +146,7 @@ void window_manager_apply_rule_effects_to_window(struct space_manager *sm, struc
         window_manager_set_window_layer(window, effects->layer);
     }
 
-    if (rule_effects_check_flag(effects, RULE_OPACITY) && in_range_ii(effects->opacity, 0.0f, 1.0f)) {
+    if (!sip_fallbacks_enabled() && rule_effects_check_flag(effects, RULE_OPACITY) && in_range_ii(effects->opacity, 0.0f, 1.0f)) {
         window->opacity = effects->opacity;
         window_manager_set_opacity(wm, window, effects->opacity);
     }
@@ -163,7 +163,7 @@ void window_manager_apply_rule_effects_to_window(struct space_manager *sm, struc
     if (effects->scratchpad) {
         char *scratchpad = string_copy(effects->scratchpad);
         if (!window_manager_assign_scratchpad_for_window(wm, window, scratchpad, SCRATCHPAD_ASSIGN_RULE)) {
-            free(scratchpad);
+            warn("yabai: scratch rule: %s\n", window_manager_scratchpad_error());
         }
     }
 }
@@ -237,6 +237,7 @@ void window_manager_set_focus_follows_mouse(struct window_manager *wm, enum ffm_
 
 void window_manager_set_window_opacity_enabled(struct window_manager *wm, bool enabled)
 {
+    if (sip_fallbacks_enabled()) return;
     wm->enable_window_opacity = enabled;
     table_for (struct window *window, wm->window, {
         if (window_manager_is_window_eligible(window)) {
@@ -606,7 +607,7 @@ out:
 }
 #pragma clang diagnostic pop
 
-void window_manager_animate_window_list_async(struct window_capture *window_list, int window_count)
+static void window_manager_animate_window_list_native(struct window_capture *window_list, int window_count)
 {
     struct window_animation_context *context = malloc(sizeof(struct window_animation_context));
 
@@ -708,15 +709,29 @@ void window_manager_animate_window_list_async(struct window_capture *window_list
     CVDisplayLinkStart(link);
 }
 
+static void (*g_window_frame_apply)(struct window *, float, float, float, float) = window_manager_set_window_frame;
+static void (*g_window_animation_async)(struct window_capture *, int) = window_manager_animate_window_list_native;
+
+void window_manager_animate_window_list_async(struct window_capture *window_list, int window_count)
+{
+    if (sip_fallbacks_enabled()) {
+        for (int i = 0; i < window_count; ++i) {
+            g_window_frame_apply(window_list[i].window, window_list[i].x, window_list[i].y, window_list[i].w, window_list[i].h);
+        }
+        return;
+    }
+    g_window_animation_async(window_list, window_count);
+}
+
 void window_manager_animate_window_list(struct window_capture *window_list, int window_count)
 {
     TIME_FUNCTION;
 
-    if (g_window_manager.window_animation_duration) {
+    if (sip_fallbacks_animation_duration(g_window_manager.window_animation_duration)) {
         window_manager_animate_window_list_async(window_list, window_count);
     } else {
         for (int i = 0; i < window_count; ++i) {
-            window_manager_set_window_frame(window_list[i].window, window_list[i].x, window_list[i].y, window_list[i].w, window_list[i].h);
+            g_window_frame_apply(window_list[i].window, window_list[i].x, window_list[i].y, window_list[i].w, window_list[i].h);
         }
     }
 }
@@ -725,10 +740,10 @@ void window_manager_animate_window(struct window_capture capture)
 {
     TIME_FUNCTION;
 
-    if (g_window_manager.window_animation_duration) {
+    if (sip_fallbacks_animation_duration(g_window_manager.window_animation_duration)) {
         window_manager_animate_window_list_async(&capture, 1);
     } else {
-        window_manager_set_window_frame(capture.window, capture.x, capture.y, capture.w, capture.h);
+        g_window_frame_apply(capture.window, capture.x, capture.y, capture.w, capture.h);
     }
 }
 
@@ -769,6 +784,7 @@ void window_manager_set_window_frame(struct window *window, float x, float y, fl
 
 void window_manager_set_purify_mode(struct window_manager *wm, enum purify_mode mode)
 {
+    if (sip_fallbacks_enabled()) return;
     wm->purify_mode = mode;
     table_for (struct window *window, wm->window, {
         if (window_manager_is_window_eligible(window)) {
@@ -779,6 +795,7 @@ void window_manager_set_purify_mode(struct window_manager *wm, enum purify_mode 
 
 bool window_manager_set_opacity(struct window_manager *wm, struct window *window, float opacity)
 {
+    if (sip_fallbacks_enabled()) return scripting_addition_reject_sip_mode();
     if (opacity == 0.0f) {
         if (wm->enable_window_opacity) {
             opacity = window->id == wm->focused_window_id ? wm->active_window_opacity : wm->normal_window_opacity;
@@ -807,6 +824,7 @@ void window_manager_set_menubar_opacity(struct window_manager *wm, float opacity
 
 void window_manager_set_active_window_opacity(struct window_manager *wm, float opacity)
 {
+    if (sip_fallbacks_enabled()) return;
     wm->active_window_opacity = opacity;
     struct window *window = window_manager_focused_window(wm);
     if (window) window_manager_set_window_opacity(wm, window, wm->active_window_opacity);
@@ -814,6 +832,7 @@ void window_manager_set_active_window_opacity(struct window_manager *wm, float o
 
 void window_manager_set_normal_window_opacity(struct window_manager *wm, float opacity)
 {
+    if (sip_fallbacks_enabled()) return;
     wm->normal_window_opacity = opacity;
     table_for (struct window *window, wm->window, {
         if (window->id == wm->focused_window_id) continue;
@@ -825,6 +844,7 @@ void window_manager_set_normal_window_opacity(struct window_manager *wm, float o
 
 void window_manager_adjust_layer(struct window *window, int layer)
 {
+    if (sip_fallbacks_enabled()) return;
     if (window->layer != LAYER_AUTO) return;
 
     scripting_addition_set_layer(window->id, layer);
@@ -832,6 +852,7 @@ void window_manager_adjust_layer(struct window *window, int layer)
 
 bool window_manager_set_window_layer(struct window *window, int layer)
 {
+    if (sip_fallbacks_enabled()) return scripting_addition_reject_sip_mode();
     int parent_layer = layer;
     int child_layer = layer;
 
@@ -840,9 +861,9 @@ bool window_manager_set_window_layer(struct window *window, int layer)
         child_layer = LAYER_NORMAL;
     }
 
-    window->layer = layer;
     bool result = scripting_addition_set_layer(window->id, parent_layer);
     if (!result) return false;
+    window->layer = layer;
 
     CFArrayRef window_list = SLSCopyAssociatedWindows(g_connection, window->id);
     if (!window_list) return result;
@@ -882,6 +903,7 @@ bool window_manager_set_window_layer(struct window *window, int layer)
 
 void window_manager_purify_window(struct window_manager *wm, struct window *window)
 {
+    if (sip_fallbacks_enabled()) return;
     int value;
 
     if (wm->purify_mode == PURIFY_DISABLED) {
@@ -1787,12 +1809,22 @@ enum window_op_error window_manager_set_window_insertion(struct space_manager *s
     return WINDOW_OP_ERROR_SUCCESS;
 }
 
+static uint64_t (*g_window_transfer_space)(uint32_t) = window_space;
+
+static bool window_manager_sip_cross_space(struct window *a, struct window *b)
+{
+    if (!sip_fallbacks_enabled()) return false;
+    uint64_t sid = g_window_transfer_space(a->id);
+    return !sid || sid != g_window_transfer_space(b->id);
+}
+
 enum window_op_error window_manager_stack_window(struct space_manager *sm, struct window_manager *wm, struct window *a, struct window *b)
 {
     TIME_FUNCTION;
 
     if (a->id == b->id) return WINDOW_OP_ERROR_SAME_WINDOW;
 
+    if (window_manager_sip_cross_space(a, b) || (sip_fallbacks_enabled() && window_check_flag(b, WINDOW_STICKY))) return WINDOW_OP_ERROR_SIP_UNSUPPORTED;
     struct view *a_view = window_manager_find_managed_window(wm, a);
     if (!a_view) return WINDOW_OP_ERROR_INVALID_SRC_NODE;
 
@@ -1813,7 +1845,7 @@ enum window_op_error window_manager_stack_window(struct space_manager *sm, struc
     view_stack_window_node(a_node, b);
     window_manager_add_managed_window(wm, b, a_view);
     window_manager_adjust_layer(b, LAYER_BELOW);
-    scripting_addition_order_window(b->id, 1, a_node->window_order[1]);
+    if (!sip_fallbacks_enabled()) scripting_addition_order_window(b->id, 1, a_node->window_order[1]);
 
     struct area area = a_node->zoom ? a_node->zoom->area : a_node->area;
     window_manager_animate_window((struct window_capture) { b, area.x, area.y, area.w, area.h });
@@ -1863,6 +1895,7 @@ void window_manager_unstack_window(struct space_manager *sm, struct window_manag
 
 void window_manager_move_window_to_stack(struct space_manager *sm, struct window_manager *wm, struct window *src_window, struct window *dst_window)
 {
+    if (window_manager_sip_cross_space(src_window, dst_window)) return;
     TIME_FUNCTION;
 
     if (!src_window || !dst_window || src_window->id == dst_window->id) return;
@@ -1887,6 +1920,7 @@ void window_manager_move_window_to_stack(struct space_manager *sm, struct window
 enum window_op_error window_manager_warp_window(struct space_manager *sm, struct window_manager *wm, struct window *a, struct window *b)
 {
     TIME_FUNCTION;
+    if (window_manager_sip_cross_space(a, b)) return WINDOW_OP_ERROR_SIP_UNSUPPORTED;
 
     if (a->id == b->id) return WINDOW_OP_ERROR_SAME_WINDOW;
 
@@ -2005,6 +2039,7 @@ enum window_op_error window_manager_warp_window(struct space_manager *sm, struct
 enum window_op_error window_manager_swap_window(struct space_manager *sm, struct window_manager *wm, struct window *a, struct window *b)
 {
     TIME_FUNCTION;
+    if (window_manager_sip_cross_space(a, b)) return WINDOW_OP_ERROR_SIP_UNSUPPORTED;
 
     if (a->id == b->id) return WINDOW_OP_ERROR_SAME_WINDOW;
 
@@ -2144,12 +2179,13 @@ bool window_manager_close_window(struct window *window)
     return true;
 }
 
-void window_manager_send_window_to_space(struct space_manager *sm, struct window_manager *wm, struct window *window, uint64_t dst_sid, bool moved_by_rule)
+bool window_manager_send_window_to_space(struct space_manager *sm, struct window_manager *wm, struct window *window, uint64_t dst_sid, bool moved_by_rule)
 {
     TIME_FUNCTION;
+    if (sip_fallbacks_enabled()) return false;
 
     uint64_t src_sid = window_space(window->id);
-    if (src_sid == dst_sid) return;
+    if (src_sid == dst_sid) return true;
 
     if ((space_is_visible(src_sid) && (moved_by_rule || wm->focused_window_id == window->id))) {
         struct window *next = window_manager_find_window_on_space_by_rank_filtering_window(wm, src_sid, 1, window->id);
@@ -2176,6 +2212,7 @@ void window_manager_send_window_to_space(struct space_manager *sm, struct window
     }
 
     space_cleaner_run();
+    return true;
 }
 
 enum window_op_error window_manager_apply_grid(struct space_manager *sm, struct window_manager *wm, struct window *window, unsigned r, unsigned c, unsigned x, unsigned y, unsigned w, unsigned h)
@@ -2272,6 +2309,7 @@ void window_manager_make_window_floating(struct space_manager *sm, struct window
 void window_manager_make_window_sticky(struct space_manager *sm, struct window_manager *wm, struct window *window, bool should_sticky)
 {
     TIME_FUNCTION;
+    if (sip_fallbacks_enabled()) return;
 
     if (!window_manager_is_window_eligible(window)) return;
 
@@ -2302,6 +2340,7 @@ void window_manager_make_window_sticky(struct space_manager *sm, struct window_m
 void window_manager_toggle_window_shadow(struct window *window)
 {
     TIME_FUNCTION;
+    if (sip_fallbacks_enabled()) return;
 
     bool shadow = !window_check_flag(window, WINDOW_SHADOW);
     if (scripting_addition_set_shadow(window->id, shadow)) {
@@ -2467,6 +2506,7 @@ void window_manager_toggle_window_expose(struct window *window)
 
 void window_manager_toggle_window_pip(struct space_manager *sm, struct window *window)
 {
+    if (sip_fallbacks_enabled()) return;
     TIME_FUNCTION;
 
     uint32_t did = window_display_id(window->id);
@@ -2501,6 +2541,138 @@ struct scratchpad *window_manager_find_scratchpad_for_window(struct window_manag
 {
     if (!window || !window->scratchpad) return NULL;
     return window_manager_find_scratchpad_by_label(wm, window->scratchpad);
+}
+
+_Static_assert(NODE_MAX_WINDOW_COUNT <= SCRATCHPAD_VISIBILITY_MAX_WINDOWS, "scratch visibility capacity must cover stack capacity");
+static enum scratchpad_visibility_backend g_scratchpad_visibility_mode;
+static _Thread_local char g_scratchpad_error[512];
+
+const char *window_manager_scratchpad_error(void)
+{
+    return *g_scratchpad_error ? g_scratchpad_error : "Scratch stack operation failed.";
+}
+
+enum scratchpad_visibility_backend window_manager_scratchpad_visibility(void)
+{
+    return sip_fallbacks_enabled() ? SCRATCHPAD_VISIBILITY_AX : SCRATCHPAD_VISIBILITY_SA;
+}
+
+static bool scratchpad_ax_read_hidden(struct window *window, bool *hidden)
+{
+    CFTypeRef value = NULL;
+    AXError error = AXUIElementCopyAttributeValue(window->ref, kAXMinimizedAttribute, &value);
+    if (error != kAXErrorSuccess || !value) return false;
+    bool valid = CFGetTypeID(value) == CFBooleanGetTypeID();
+    if (valid) *hidden = CFBooleanGetValue(value);
+    CFRelease(value);
+    return valid;
+}
+
+static bool scratchpad_ax_can_write(struct window *window)
+{
+    Boolean settable = false;
+    return AXUIElementIsAttributeSettable(window->ref, kAXMinimizedAttribute, &settable) == kAXErrorSuccess && settable;
+}
+
+static bool scratchpad_ax_write_hidden(struct window *window, bool hidden)
+{
+    return AXUIElementSetAttributeValue(window->ref, kAXMinimizedAttribute,
+                                       hidden ? kCFBooleanTrue : kCFBooleanFalse) == kAXErrorSuccess;
+}
+
+static bool scratchpad_sa_read_hidden(struct window *window, bool *hidden)
+{
+    uint8_t ordered = 0;
+    if (SLSWindowIsOrderedIn(g_connection, window->id, &ordered) != kCGErrorSuccess) return false;
+    *hidden = !ordered;
+    return true;
+}
+
+static bool scratchpad_sa_write_hidden(struct window *window, bool hidden)
+{
+    return scripting_addition_order_window(window->id, hidden ? 0 : 1, 0);
+}
+
+static void scratchpad_focus(struct window *window)
+{
+    if (window) {
+        window_manager_focus_window_with_raise(&window->application->psn, window->id, window->ref);
+    } else {
+        _SLPSSetFrontProcessWithOptions(&g_process_manager.finder_psn, 0, kCPSNoWindows);
+    }
+}
+
+static void scratchpad_selector_update(struct scratchpad *scratchpad, uint32_t active)
+{
+    stack_selector_update_node_with_active_window(&scratchpad->node, active);
+}
+
+static void scratchpad_selector_destroy(struct scratchpad *scratchpad)
+{
+    stack_selector_destroy_node(&scratchpad->node);
+}
+
+static bool scratchpad_can_assign_window_native(struct window *window);
+
+// One side-effect boundary keeps failure/event tests off real user windows.
+static uint64_t scratchpad_active_desktop(void)
+{
+    if (!sip_fallbacks_enabled()) return space_manager_active_space();
+    CFStringRef uuid = display_manager_active_display_uuid();
+    if (!uuid) return 0;
+    uint32_t display = display_id(uuid);
+    CFRelease(uuid);
+    return display ? display_space_id(display) : 0;
+}
+
+static struct {
+    bool (*available)(void);
+    bool (*can_assign)(struct window *);
+    bool (*ax_read)(struct window *, bool *);
+    bool (*ax_can_write)(struct window *);
+    bool (*ax_write)(struct window *, bool);
+    bool (*sa_read)(struct window *, bool *);
+    bool (*sa_write)(struct window *, bool);
+    CGRect (*read_frame)(struct window *);
+    void (*floating)(struct space_manager *, struct window_manager *, struct window *, bool, bool);
+    void (*frame)(struct window *, float, float, float, float);
+    void (*animate)(struct window_capture *, int);
+    uint64_t (*active_space)(void);
+    uint64_t (*window_space)(uint32_t);
+    bool (*sticky)(uint32_t);
+    uint32_t (*display_for_space)(uint64_t);
+    void (*move)(uint64_t, struct window *);
+    void (*focus)(struct window *);
+    void (*selector_update)(struct scratchpad *, uint32_t);
+    void (*selector_destroy)(struct scratchpad *);
+    uint32_t *(*window_list)(uint64_t, int *, bool);
+} g_scratchpad_io = {
+    .available = scripting_addition_available,
+    .can_assign = scratchpad_can_assign_window_native,
+    .ax_read = scratchpad_ax_read_hidden,
+    .ax_can_write = scratchpad_ax_can_write,
+    .ax_write = scratchpad_ax_write_hidden,
+    .sa_read = scratchpad_sa_read_hidden,
+    .sa_write = scratchpad_sa_write_hidden,
+    .read_frame = window_ax_frame,
+    .floating = window_manager_make_window_floating,
+    .frame = window_manager_set_window_frame,
+    .animate = window_manager_animate_window_list,
+    .active_space = scratchpad_active_desktop,
+    .window_space = window_space,
+    .sticky = window_is_sticky,
+    .display_for_space = space_display_id,
+    .move = space_manager_move_window_to_space,
+    .focus = scratchpad_focus,
+    .selector_update = scratchpad_selector_update,
+    .selector_destroy = scratchpad_selector_destroy,
+    .window_list = space_window_list,
+};
+
+static bool scratchpad_read_hidden(struct scratchpad *scratchpad, struct window *window, bool *hidden)
+{
+    return scratchpad->visibility_backend == SCRATCHPAD_VISIBILITY_AX
+         ? g_scratchpad_io.ax_read(window, hidden) : g_scratchpad_io.sa_read(window, hidden);
 }
 
 static int scratchpad_index_of_member(struct scratchpad *scratchpad, struct window *window)
@@ -2619,7 +2791,14 @@ static void scratchpad_sync_frames(struct scratchpad *scratchpad)
         }));
     }
 
-    window_manager_animate_window_list(captures, buf_len(captures));
+    if (scratchpad->visibility_backend == SCRATCHPAD_VISIBILITY_AX) {
+        for (int i = 0; i < buf_len(captures); ++i) {
+            struct window_capture capture = captures[i];
+            g_scratchpad_io.frame(capture.window, capture.x, capture.y, capture.w, capture.h);
+        }
+    } else {
+        g_scratchpad_io.animate(captures, buf_len(captures));
+    }
     buf_free(captures);
 }
 
@@ -2657,9 +2836,8 @@ static bool scratchpad_all_windows_ordered(struct scratchpad *scratchpad, bool e
     if (!scratchpad) return false;
 
     for (int i = 0; i < buf_len(scratchpad->members); ++i) {
-        uint8_t ordered_in = 0;
-        SLSWindowIsOrderedIn(g_connection, scratchpad->members[i].window->id, &ordered_in);
-        if ((ordered_in != 0) != expected) return false;
+        bool hidden;
+        if (!scratchpad_read_hidden(scratchpad, scratchpad->members[i].window, &hidden) || hidden == expected) return false;
     }
 
     return true;
@@ -2667,66 +2845,230 @@ static bool scratchpad_all_windows_ordered(struct scratchpad *scratchpad, bool e
 
 static bool scratchpad_is_visible_on_active_space(struct scratchpad *scratchpad)
 {
-    uint64_t sid = space_manager_active_space();
+    uint64_t sid = g_scratchpad_io.active_space();
     if (!scratchpad || !sid || !scratchpad_all_windows_ordered(scratchpad, true)) return false;
 
     for (int i = 0; i < buf_len(scratchpad->members); ++i) {
         struct window *window = scratchpad->members[i].window;
-        if (window_space(window->id) != sid && !window_is_sticky(window->id)) return false;
+        if (g_scratchpad_io.window_space(window->id) != sid && !g_scratchpad_io.sticky(window->id)) return false;
+        if (scratchpad->visibility_backend == SCRATCHPAD_VISIBILITY_AX && window->application && window->application->is_hidden) return false;
     }
 
+    return true;
+}
+
+bool window_manager_set_sip_fallbacks(struct window_manager *wm, bool enabled)
+{
+    *g_scratchpad_error = '\0';
+    if (enabled == sip_fallbacks_enabled()) return true;
+    if (!wm || sip_fallbacks_busy()) {
+        snprintf(g_scratchpad_error, sizeof(g_scratchpad_error), "Wait for pending window/workspace operations before changing sip-fallbacks.");
+        return false;
+    }
+    bool animating = false;
+    if (wm->window_animations_table.capacity) {
+        if (pthread_mutex_trylock(&wm->window_animations_lock) != 0) {
+            snprintf(g_scratchpad_error, sizeof(g_scratchpad_error), "Wait for window animations before changing sip-fallbacks.");
+            return false;
+        }
+        animating = wm->window_animations_table.count != 0;
+        pthread_mutex_unlock(&wm->window_animations_lock);
+    } else {
+        animating = wm->window_animations_table.count != 0;
+    }
+    if (animating) {
+        snprintf(g_scratchpad_error, sizeof(g_scratchpad_error), "Wait for window animations before changing sip-fallbacks.");
+        return false;
+    }
+    for (int i = 0; i < buf_len(wm->scratchpads); ++i) {
+        if (wm->scratchpads[i].operation_pending || wm->scratchpads[i].operation_failed ||
+            wm->scratchpads[i].transition != SCRATCHPAD_TRANSITION_IDLE ||
+            !scratchpad_all_windows_ordered(&wm->scratchpads[i], true)) {
+            snprintf(g_scratchpad_error, sizeof(g_scratchpad_error), "Show all scratch windows with their current backend before changing sip-fallbacks.");
+            return false;
+        }
+    }
+    enum scratchpad_visibility_backend backend = enabled ? SCRATCHPAD_VISIBILITY_AX : SCRATCHPAD_VISIBILITY_SA;
+    for (int i = 0; i < buf_len(wm->scratchpads); ++i) {
+        wm->scratchpads[i].visibility_backend = backend;
+        wm->scratchpads[i].operation_failed = false;
+    }
+    sip_fallbacks_commit(enabled);
+    return true;
+}
+
+bool window_manager_set_scratchpad_visibility(struct window_manager *wm, enum scratchpad_visibility_backend mode)
+{
+    (void)wm;
+    *g_scratchpad_error = '\0';
+    if (mode < SCRATCHPAD_VISIBILITY_AUTO || mode > SCRATCHPAD_VISIBILITY_AX) {
+        snprintf(g_scratchpad_error, sizeof(g_scratchpad_error), "Invalid scratchpad visibility backend.");
+        return false;
+    }
+    if (mode != SCRATCHPAD_VISIBILITY_AUTO && mode != window_manager_scratchpad_visibility()) {
+        snprintf(g_scratchpad_error, sizeof(g_scratchpad_error), "scratchpad_visibility cannot override sip-fallbacks; select the global mode after restoring all scratch windows.");
+        return false;
+    }
+    // Deprecated selector expresses a preference only; global mode is authoritative.
+    g_scratchpad_visibility_mode = mode;
+    return true;
+}
+
+static bool scratchpad_prepare_backend(struct scratchpad *scratchpad)
+{
+    enum scratchpad_visibility_backend backend = window_manager_scratchpad_visibility();
+    if (scratchpad->visibility_backend != SCRATCHPAD_VISIBILITY_AUTO &&
+        scratchpad->visibility_backend != backend && !scratchpad_all_windows_ordered(scratchpad, true)) {
+        snprintf(g_scratchpad_error, sizeof(g_scratchpad_error), "Hidden scratch windows are pinned to their previous backend; restore them before changing sip-fallbacks.");
+        return false;
+    }
+    if (backend == SCRATCHPAD_VISIBILITY_SA && !g_scratchpad_io.available()) {
+        snprintf(g_scratchpad_error, sizeof(g_scratchpad_error), "The scripting addition is unavailable. Previously SA-hidden windows require that backend to be restored; show them before enabling sip-fallbacks.");
+        return false;
+    }
+    scratchpad->visibility_backend = backend;
+    return true;
+}
+
+struct scratchpad_visibility_context {
+    struct scratchpad *scratchpad;
+    struct window *windows[SCRATCHPAD_VISIBILITY_MAX_WINDOWS];
+};
+
+static bool scratchpad_visibility_read(void *context, size_t index, bool *hidden)
+{
+    struct scratchpad_visibility_context *ctx = context;
+    return scratchpad_read_hidden(ctx->scratchpad, ctx->windows[index], hidden);
+}
+
+static bool scratchpad_visibility_can_write(void *context, size_t index)
+{
+    struct scratchpad_visibility_context *ctx = context;
+    return ctx->scratchpad->visibility_backend != SCRATCHPAD_VISIBILITY_AX || g_scratchpad_io.ax_can_write(ctx->windows[index]);
+}
+
+static bool scratchpad_visibility_write(void *context, size_t index, bool hidden)
+{
+    struct scratchpad_visibility_context *ctx = context;
+    return ctx->scratchpad->visibility_backend == SCRATCHPAD_VISIBILITY_AX
+         ? g_scratchpad_io.ax_write(ctx->windows[index], hidden) : g_scratchpad_io.sa_write(ctx->windows[index], hidden);
+}
+
+static bool scratchpad_apply_visibility(struct scratchpad *scratchpad, struct window **windows, size_t count, bool hidden)
+{
+    struct scratchpad_visibility_context context = { .scratchpad = scratchpad };
+    if (!count || count > SCRATCHPAD_VISIBILITY_MAX_WINDOWS) return false;
+    memcpy(context.windows, windows, sizeof(*windows) * count);
+    struct scratchpad_visibility_ops ops = {
+        .context = &context,
+        .read_hidden = scratchpad_visibility_read,
+        .can_write = scratchpad_visibility_can_write,
+        .write_hidden = scratchpad_visibility_write,
+        .reapply = scratchpad->visibility_backend == SCRATCHPAD_VISIBILITY_SA,
+    };
+    struct scratchpad_visibility_result result = scratchpad_visibility_apply(&ops, count, hidden);
+    if (scratchpad->visibility_backend == SCRATCHPAD_VISIBILITY_AX) {
+        for (size_t i = 0; i < count; ++i) {
+            bool minimized;
+            if (!g_scratchpad_io.ax_read(windows[i], &minimized)) continue;
+            if (minimized) window_set_flag(windows[i], WINDOW_MINIMIZE);
+            else window_clear_flag(windows[i], WINDOW_MINIMIZE);
+        }
+    }
+    if (result.error == SCRATCHPAD_VISIBILITY_OK) return true;
+    static const char *reasons[] = {
+        "", "invalid stack", "cannot read window visibility", "window does not support Accessibility minimization",
+        "window visibility request failed", "requested visibility was not observed",
+    };
+    snprintf(g_scratchpad_error, sizeof(g_scratchpad_error), "Scratch window %u: %s.%s",
+             windows[result.member]->id, reasons[result.error],
+             result.rollback_failed ? " Rollback incomplete; some windows may remain visible or minimized. Retry explicit show/hide." :
+             result.rollback_attempted ? " Original visibility restored." : " No visibility changes requested.");
+    return false;
+}
+
+static bool scratchpad_ax_on_space(struct scratchpad *scratchpad, uint64_t sid)
+{
+    if (scratchpad->visibility_backend != SCRATCHPAD_VISIBILITY_AX) return true;
+    for (int i = 0; i < buf_len(scratchpad->members); ++i) {
+        struct window *window = scratchpad->members[i].window;
+        if (g_scratchpad_io.window_space(window->id) != sid && !g_scratchpad_io.sticky(window->id)) {
+            snprintf(g_scratchpad_error, sizeof(g_scratchpad_error), "Accessibility scratch reveal across Spaces is not implemented. All members must already be on the active Space (or sticky); restore them on their original Spaces first.");
+            return false;
+        }
+    }
     return true;
 }
 
 static bool scratchpad_present(struct window_manager *wm, struct scratchpad *scratchpad, struct window *active_window)
 {
     if (!scratchpad || !scratchpad->node.window_count) return false;
+    if (sip_fallbacks_enabled() && sip_fallbacks_busy()) {
+        snprintf(g_scratchpad_error, sizeof(g_scratchpad_error), "Wait for the pending SIP operation."); return false;
+    }
 
-    uint64_t sid = space_manager_active_space();
-    if (!sid) return false;
+    *g_scratchpad_error = '\0';
+    uint64_t sid = g_scratchpad_io.active_space();
+    if (!sid || !scratchpad_prepare_backend(scratchpad) || !scratchpad_ax_on_space(scratchpad, sid)) return false;
 
     if (!active_window || scratchpad_index_of_member(scratchpad, active_window) == -1) {
-        active_window = window_manager_find_window(wm, scratchpad->node.window_order[0]);
+        active_window = NULL;
+        for (int i = 0; i < buf_len(scratchpad->members); ++i) {
+            if (scratchpad->members[i].window->id == scratchpad->node.window_order[0]) active_window = scratchpad->members[i].window;
+        }
     }
     if (!active_window) return false;
 
-    scratchpad_update_order(scratchpad, active_window);
-    scratchpad_clamp_frame_to_display(scratchpad, space_display_id(sid));
+    struct window *windows[SCRATCHPAD_VISIBILITY_MAX_WINDOWS];
+    int count = scratchpad->node.window_count;
+    if (count > SCRATCHPAD_VISIBILITY_MAX_WINDOWS) return false;
+    for (int i = 0; i < count; ++i) {
+        windows[i] = NULL;
+        for (int j = 0; j < buf_len(scratchpad->members); ++j) {
+            if (scratchpad->members[j].window->id == scratchpad->node.window_order[count - i - 1]) windows[i] = scratchpad->members[j].window;
+        }
+        if (!windows[i]) return false;
+    }
 
-    scratchpad->visible = true;
-    scratchpad->transition = SCRATCHPAD_TRANSITION_SHOWING;
-    scratchpad_set_active(wm, scratchpad->label);
-
-    for (int i = 0; i < buf_len(scratchpad->members); ++i) {
-        struct window *window = scratchpad->members[i].window;
-        if (window_space(window->id) != sid && !window_is_sticky(window->id)) {
-            space_manager_move_window_to_space(sid, window);
+    if (scratchpad->visibility_backend == SCRATCHPAD_VISIBILITY_SA) {
+        for (int i = 0; i < count; ++i) {
+            if (g_scratchpad_io.window_space(windows[i]->id) != sid && !g_scratchpad_io.sticky(windows[i]->id)) {
+                g_scratchpad_io.move(sid, windows[i]);
+            }
         }
     }
+    scratchpad->transition = SCRATCHPAD_TRANSITION_SHOWING;
+    bool shown = scratchpad_apply_visibility(scratchpad, windows, count, false);
+    scratchpad->transition = SCRATCHPAD_TRANSITION_IDLE;
+    scratchpad->visible = scratchpad_is_visible_on_active_space(scratchpad);
+    if (!shown) return false;
 
+    scratchpad_update_order(scratchpad, active_window);
+    scratchpad_clamp_frame_to_display(scratchpad, g_scratchpad_io.display_for_space(sid));
+    scratchpad_set_active(wm, scratchpad->label);
     scratchpad_sync_frames(scratchpad);
-
-    for (int i = scratchpad->node.window_count - 1; i >= 0; --i) {
-        scripting_addition_order_window(scratchpad->node.window_order[i], 1, 0);
-    }
-
-    window_manager_focus_window_with_raise(&active_window->application->psn, active_window->id, active_window->ref);
-    stack_selector_update_node_with_active_window(&scratchpad->node, active_window->id);
+    g_scratchpad_io.focus(active_window);
+    g_scratchpad_io.selector_update(scratchpad, active_window->id);
     return true;
 }
 
 static bool scratchpad_hide(struct window_manager *wm, struct scratchpad *scratchpad)
 {
     if (!scratchpad || !scratchpad->node.window_count) return false;
+    if (sip_fallbacks_enabled() && sip_fallbacks_busy()) {
+        snprintf(g_scratchpad_error, sizeof(g_scratchpad_error), "Wait for the pending SIP operation."); return false;
+    }
 
-    uint64_t sid = space_manager_active_space();
+    *g_scratchpad_error = '\0';
+    if (!scratchpad_prepare_backend(scratchpad)) return false;
+    uint64_t sid = g_scratchpad_io.active_space();
 
     // Restore focus to the nearest non-scratchpad window behind the entire stack.
     // Skipping only the active member is insufficient with multi-window stacks:
     // its siblings sit directly behind it and would otherwise fall through to Finder.
     struct window *next = NULL;
     int window_count = 0;
-    uint32_t *window_list = space_window_list(sid, &window_count, false);
+    uint32_t *window_list = g_scratchpad_io.window_list(sid, &window_count, false);
     if (window_list) {
         for (int i = 0; i < window_count; ++i) {
             struct window *window = window_manager_find_window(wm, window_list[i]);
@@ -2736,28 +3078,29 @@ static bool scratchpad_hide(struct window_manager *wm, struct scratchpad *scratc
         }
     }
 
-    scratchpad->visible = false;
+    struct window *windows[SCRATCHPAD_VISIBILITY_MAX_WINDOWS];
+    int count = buf_len(scratchpad->members);
+    if (count > SCRATCHPAD_VISIBILITY_MAX_WINDOWS) return false;
+    for (int i = 0; i < count; ++i) windows[i] = scratchpad->members[i].window;
     scratchpad->transition = SCRATCHPAD_TRANSITION_HIDING;
+    bool hidden = scratchpad_apply_visibility(scratchpad, windows, count, true);
+    scratchpad->transition = SCRATCHPAD_TRANSITION_IDLE;
+    scratchpad->visible = scratchpad_is_visible_on_active_space(scratchpad);
+    if (!hidden) return false;
     scratchpad_clear_active(wm);
-    stack_selector_destroy_node(&scratchpad->node);
-
-    if (next) {
-        window_manager_focus_window_with_raise(&next->application->psn, next->id, next->ref);
-    } else {
-        _SLPSSetFrontProcessWithOptions(&g_process_manager.finder_psn, 0, kCPSNoWindows);
-    }
-
-    for (int i = 0; i < buf_len(scratchpad->members); ++i) {
-        scripting_addition_order_window(scratchpad->members[i].window->id, 0, 0);
-    }
-
+    g_scratchpad_io.selector_destroy(scratchpad);
+    g_scratchpad_io.focus(next);
     return true;
 }
 
 bool window_manager_toggle_scratchpad_window_by_label(struct window_manager *wm, char *label)
 {
+    *g_scratchpad_error = '\0';
     struct scratchpad *scratchpad = window_manager_find_scratchpad_by_label(wm, label);
-    if (!scratchpad) return false;
+    if (!scratchpad) {
+        snprintf(g_scratchpad_error, sizeof(g_scratchpad_error), "Unknown scratch stack '%s'.", label ? label : "");
+        return false;
+    }
 
     scratchpad->visible = scratchpad_is_visible_on_active_space(scratchpad);
     return scratchpad->visible
@@ -2767,15 +3110,23 @@ bool window_manager_toggle_scratchpad_window_by_label(struct window_manager *wm,
 
 bool window_manager_show_scratchpad_by_label(struct window_manager *wm, char *label)
 {
+    *g_scratchpad_error = '\0';
     struct scratchpad *scratchpad = window_manager_find_scratchpad_by_label(wm, label);
-    if (!scratchpad) return false;
+    if (!scratchpad) {
+        snprintf(g_scratchpad_error, sizeof(g_scratchpad_error), "Unknown scratch stack '%s'.", label ? label : "");
+        return false;
+    }
     return scratchpad_present(wm, scratchpad, NULL);
 }
 
 bool window_manager_hide_scratchpad_by_label(struct window_manager *wm, char *label)
 {
+    *g_scratchpad_error = '\0';
     struct scratchpad *scratchpad = window_manager_find_scratchpad_by_label(wm, label);
-    if (!scratchpad) return false;
+    if (!scratchpad) {
+        snprintf(g_scratchpad_error, sizeof(g_scratchpad_error), "Unknown scratch stack '%s'.", label ? label : "");
+        return false;
+    }
     return scratchpad_hide(wm, scratchpad);
 }
 
@@ -2801,7 +3152,17 @@ bool window_manager_toggle_scratchpad_window(struct window_manager *wm, struct w
 
 bool window_manager_assign_scratchpad_for_window(struct window_manager *wm, struct window *window, char *label, enum scratchpad_assignment assignment)
 {
-    if (!window || !label) return false;
+    *g_scratchpad_error = '\0';
+    if (sip_fallbacks_enabled() && sip_fallbacks_busy()) {
+        free(label);
+        snprintf(g_scratchpad_error, sizeof(g_scratchpad_error), "Wait for the pending SIP workspace/scratch operation before changing membership.");
+        return false;
+    }
+    if (!window || !label) {
+        free(label);
+        snprintf(g_scratchpad_error, sizeof(g_scratchpad_error), "Scratch assignment requires a window and a label.");
+        return false;
+    }
 
     struct scratchpad *scratchpad = window_manager_find_scratchpad_by_label(wm, label);
     bool existing_stack = scratchpad != NULL;
@@ -2812,11 +3173,45 @@ bool window_manager_assign_scratchpad_for_window(struct window_manager *wm, stru
         return true;
     }
     if (scratchpad && scratchpad->node.window_count >= NODE_MAX_WINDOW_COUNT) {
+        snprintf(g_scratchpad_error, sizeof(g_scratchpad_error), "Scratch stack is full.");
         free(label);
         return false;
     }
-
-    CGRect current_frame = window_ax_frame(window);
+    if (current && !scratchpad_all_windows_ordered(current, true)) {
+        snprintf(g_scratchpad_error, sizeof(g_scratchpad_error), "Show the window before moving it to another scratch stack.");
+        free(label);
+        return false;
+    }
+    struct scratchpad candidate = {0};
+    struct scratchpad *target = scratchpad ? scratchpad : &candidate;
+    if (!scratchpad_prepare_backend(target)) {
+        free(label);
+        return false;
+    }
+    enum scratchpad_visibility_backend backend = target->visibility_backend;
+    if (backend == SCRATCHPAD_VISIBILITY_AX) {
+        bool minimized;
+        if (!g_scratchpad_io.ax_read(window, &minimized) || !g_scratchpad_io.ax_can_write(window) || minimized) {
+            snprintf(g_scratchpad_error, sizeof(g_scratchpad_error), "Window %u must be restored and support Accessibility minimization before scratch assignment.", window->id);
+            free(label);
+            return false;
+        }
+        uint64_t sid = g_scratchpad_io.active_space();
+        if (!sid || !scratchpad_ax_on_space(target, sid) ||
+            (g_scratchpad_io.window_space(window->id) != sid && !g_scratchpad_io.sticky(window->id))) {
+            snprintf(g_scratchpad_error, sizeof(g_scratchpad_error), "Accessibility scratch assignment requires all members on the active Space (or already sticky).");
+            free(label);
+            return false;
+        }
+    }
+    char *previous_label = current ? strdup(current->label) : NULL;
+    if (current && !previous_label) {
+        free(label);
+        snprintf(g_scratchpad_error, sizeof(g_scratchpad_error), "Could not preserve the previous scratch label.");
+        return false;
+    }
+    bool was_floating = window_check_flag(window, WINDOW_FLOAT);
+    CGRect current_frame = g_scratchpad_io.read_frame(window);
     CGRect restore_frame = current_frame;
     if (current) {
         int current_member_index = scratchpad_index_of_member(current, window);
@@ -2828,6 +3223,7 @@ bool window_manager_assign_scratchpad_for_window(struct window_manager *wm, stru
     if (!scratchpad) {
         struct scratchpad new_scratchpad = {0};
         new_scratchpad.label = label;
+        new_scratchpad.visibility_backend = backend;
         new_scratchpad.visible = true;
         new_scratchpad.transition = SCRATCHPAD_TRANSITION_IDLE;
         new_scratchpad.node.stack_selector_anchor = g_stack_selector_default_anchor;
@@ -2845,15 +3241,18 @@ bool window_manager_assign_scratchpad_for_window(struct window_manager *wm, stru
     buf_push(scratchpad->members, member);
     scratchpad_node_add_window(scratchpad, window);
     window->scratchpad = scratchpad->label;
-    window_manager_make_window_floating(&g_space_manager, wm, window, true, false);
+    // AX visibility can fail without changing the tiling tree. Defer floating
+    // until its transaction succeeds; queued AX events run after this command.
+    if (backend != SCRATCHPAD_VISIBILITY_AX) g_scratchpad_io.floating(&g_space_manager, wm, window, true, false);
+    bool visibility_ok = true;
 
     if (assignment == SCRATCHPAD_ASSIGN_DRAG) {
-        scratchpad_present(wm, scratchpad, window);
+        visibility_ok = scratchpad_present(wm, scratchpad, window);
     } else if (!existing_stack || stack_was_visible) {
         scratchpad->visible = scratchpad_is_visible_on_active_space(scratchpad);
         scratchpad_sync_frames(scratchpad);
         if (scratchpad->visible) {
-            stack_selector_update_node_with_active_window(&scratchpad->node, window->id);
+            g_scratchpad_io.selector_update(scratchpad, window->id);
         }
         if (wm->focused_window_id == window->id) {
             scratchpad_set_active(wm, scratchpad->label);
@@ -2861,13 +3260,32 @@ bool window_manager_assign_scratchpad_for_window(struct window_manager *wm, stru
     } else if (assignment == SCRATCHPAD_ASSIGN_AUTOMATIC ||
                assignment == SCRATCHPAD_ASSIGN_PALETTE ||
                (assignment == SCRATCHPAD_ASSIGN_COMMAND && wm->focused_window_id == window->id)) {
-        scratchpad_present(wm, scratchpad, window);
+        visibility_ok = scratchpad_present(wm, scratchpad, window);
     } else {
-        scratchpad->visible = false;
-        stack_selector_destroy_node(&scratchpad->node);
-        scripting_addition_order_window(window->id, 0, 0);
+        visibility_ok = scratchpad_apply_visibility(scratchpad, &window, 1, true);
+        scratchpad->visible = scratchpad_is_visible_on_active_space(scratchpad);
+        if (!scratchpad->visible) g_scratchpad_io.selector_destroy(scratchpad);
     }
-
+    if (!visibility_ok) {
+        char failure[sizeof(g_scratchpad_error)];
+        snprintf(failure, sizeof(failure), "%s", window_manager_scratchpad_error());
+        window_manager_remove_scratchpad_for_window(wm, window, false);
+        bool restored = true;
+        if (previous_label) {
+            restored = window_manager_assign_scratchpad_for_window(wm, window, previous_label, SCRATCHPAD_ASSIGN_RULE);
+            if (restored) {
+                struct scratchpad *previous = window_manager_find_scratchpad_for_window(wm, window);
+                previous->members[scratchpad_index_of_member(previous, window)].restore_frame = restore_frame;
+            }
+        } else if (backend != SCRATCHPAD_VISIBILITY_AX) {
+            g_scratchpad_io.floating(&g_space_manager, wm, window, was_floating, false);
+        }
+        snprintf(g_scratchpad_error, sizeof(g_scratchpad_error), "%s%s", failure,
+                 restored ? " Assignment rolled back." : " Previous membership could not be restored; window is unassigned.");
+        return false;
+    }
+    if (backend == SCRATCHPAD_VISIBILITY_AX) g_scratchpad_io.floating(&g_space_manager, wm, window, true, false);
+    free(previous_label);
     return true;
 }
 
@@ -2880,9 +3298,15 @@ bool window_manager_scratchpad_window_frame_changed(struct window_manager *wm, s
 {
     struct scratchpad *scratchpad = window_manager_find_scratchpad_for_window(wm, window);
     if (!scratchpad) return false;
+    if (scratchpad->operation_pending || scratchpad->operation_failed) return true;
 
     int member_index = scratchpad_index_of_member(scratchpad, window);
     if (member_index == -1) return false;
+    if (scratchpad->visibility_backend == SCRATCHPAD_VISIBILITY_AX) {
+        bool minimized;
+        if (scratchpad->transition == SCRATCHPAD_TRANSITION_HIDING ||
+            !g_scratchpad_io.ax_read(window, &minimized) || minimized) return true;
+    }
 
     struct scratchpad_member *member = &scratchpad->members[member_index];
     bool user_frame_change = g_mouse_state.window == window;
@@ -2904,7 +3328,7 @@ bool window_manager_scratchpad_window_frame_changed(struct window_manager *wm, s
             scratchpad->node.area.h = MAX(scratchpad->node.area.h, frame.size.height);
             if (scratchpad->visible) {
                 scratchpad_sync_frames(scratchpad);
-                stack_selector_update_node(&scratchpad->node);
+                g_scratchpad_io.selector_update(scratchpad, scratchpad->node.window_order[0]);
             }
             return true;
         }
@@ -2929,7 +3353,7 @@ bool window_manager_scratchpad_window_frame_changed(struct window_manager *wm, s
 
     if (scratchpad->visible) {
         scratchpad_sync_frames(scratchpad);
-        stack_selector_update_node_with_active_window(&scratchpad->node, window->id);
+        g_scratchpad_io.selector_update(scratchpad, window->id);
     }
 
     return true;
@@ -2937,21 +3361,38 @@ bool window_manager_scratchpad_window_frame_changed(struct window_manager *wm, s
 
 bool window_manager_remove_scratchpad_for_window(struct window_manager *wm, struct window *window, bool unfloat)
 {
+    *g_scratchpad_error = '\0';
+    if (unfloat && sip_fallbacks_enabled() && sip_fallbacks_busy()) {
+        snprintf(g_scratchpad_error, sizeof(g_scratchpad_error), "Wait for the pending SIP workspace/scratch operation before changing membership.");
+        return false;
+    }
     struct scratchpad *scratchpad = window_manager_find_scratchpad_for_window(wm, window);
-    if (!scratchpad) return false;
+    if (!scratchpad) {
+        snprintf(g_scratchpad_error, sizeof(g_scratchpad_error), "The window is not assigned to a scratch stack.");
+        return false;
+    }
 
     int scratchpad_index = (int)(scratchpad - wm->scratchpads);
     int member_index = scratchpad_index_of_member(scratchpad, window);
     if (member_index == -1) return false;
 
     CGRect restore_frame = scratchpad->members[member_index].restore_frame;
-    bool was_visible = scratchpad_is_visible_on_active_space(scratchpad);
+    if (unfloat) {
+        if (!scratchpad_prepare_backend(scratchpad)) return false;
+        if (scratchpad->visibility_backend == SCRATCHPAD_VISIBILITY_AX &&
+            g_scratchpad_io.window_space(window->id) != g_scratchpad_io.active_space() && !g_scratchpad_io.sticky(window->id)) {
+            snprintf(g_scratchpad_error, sizeof(g_scratchpad_error), "Switch to the window's original Space before removing an Accessibility scratch member.");
+            return false;
+        }
+        if (!scratchpad_apply_visibility(scratchpad, &window, 1, false)) return false;
+    }
+    bool accessibility = scratchpad->visibility_backend == SCRATCHPAD_VISIBILITY_AX;
     scratchpad_node_remove_window(scratchpad, window);
     buf_del(scratchpad->members, member_index);
     window->scratchpad = NULL;
 
     if (scratchpad->node.window_count == 0) {
-        stack_selector_destroy_node(&scratchpad->node);
+        g_scratchpad_io.selector_destroy(scratchpad);
         buf_free(scratchpad->members);
         if (wm->scratchpad_active_label && string_equals(wm->scratchpad_active_label, scratchpad->label)) {
             scratchpad_clear_active(wm);
@@ -2959,27 +3400,29 @@ bool window_manager_remove_scratchpad_for_window(struct window_manager *wm, stru
         free(scratchpad->label);
         buf_del(wm->scratchpads, scratchpad_index);
     } else {
-        if (was_visible) {
+        scratchpad->visible = scratchpad_is_visible_on_active_space(scratchpad);
+        if (scratchpad->visible) {
             scratchpad_sync_frames(scratchpad);
-            stack_selector_update_node(&scratchpad->node);
+            g_scratchpad_io.selector_update(scratchpad, scratchpad->node.window_order[0]);
         }
     }
 
     if (unfloat) {
-        uint64_t sid = space_manager_active_space();
-        if (sid && window_space(window->id) != sid && !window_is_sticky(window->id)) {
-            space_manager_move_window_to_space(sid, window);
+        uint64_t sid = g_scratchpad_io.active_space();
+        if (!accessibility && sid && g_scratchpad_io.window_space(window->id) != sid && !g_scratchpad_io.sticky(window->id)) {
+            g_scratchpad_io.move(sid, window);
         }
-        window_manager_animate_window((struct window_capture) {
+        struct window_capture capture = {
             .window = window,
             .x = restore_frame.origin.x,
             .y = restore_frame.origin.y,
             .w = restore_frame.size.width,
             .h = restore_frame.size.height,
-        });
-        scripting_addition_order_window(window->id, 1, 0);
-        window_manager_focus_window_with_raise(&window->application->psn, window->id, window->ref);
-        window_manager_make_window_floating(&g_space_manager, wm, window, false, false);
+        };
+        if (accessibility) g_scratchpad_io.frame(window, capture.x, capture.y, capture.w, capture.h);
+        else g_scratchpad_io.animate(&capture, 1);
+        g_scratchpad_io.focus(window);
+        g_scratchpad_io.floating(&g_space_manager, wm, window, false, false);
     }
 
     return true;
@@ -2993,6 +3436,11 @@ static void scratchpad_clear_capture(struct window_manager *wm)
 }
 
 bool window_manager_scratchpad_can_assign_window(struct window *window)
+{
+    return g_scratchpad_io.can_assign(window);
+}
+
+static bool scratchpad_can_assign_window_native(struct window *window)
 {
     if (!window) return false;
     if (!window->is_root) return false;
@@ -3015,7 +3463,7 @@ void window_manager_scratchpad_track_window_created(struct window_manager *wm, s
 
     scratchpad_clear_capture(wm);
     struct scratchpad *scratchpad = window_manager_find_scratchpad_by_label(wm, wm->scratchpad_active_label);
-    if (!scratchpad || !scratchpad_is_visible_on_active_space(scratchpad)) return;
+    if (!scratchpad || scratchpad->operation_pending || scratchpad->operation_failed || !scratchpad_is_visible_on_active_space(scratchpad)) return;
 
     wm->scratchpad_capture_label = strdup(scratchpad->label);
     wm->scratchpad_capture_window_id = window->id;
@@ -3026,6 +3474,7 @@ bool window_manager_scratchpad_handle_window_focused(struct window_manager *wm, 
     if (!window) return false;
 
     struct scratchpad *scratchpad = window_manager_find_scratchpad_for_window(wm, window);
+    if (scratchpad && (scratchpad->operation_pending || scratchpad->operation_failed)) return true;
 
     if (wm->scratchpad_capture_window_id && wm->scratchpad_capture_window_id != window->id) {
         bool same_stack = scratchpad && string_equals(scratchpad->label, wm->scratchpad_capture_label);
@@ -3033,7 +3482,7 @@ bool window_manager_scratchpad_handle_window_focused(struct window_manager *wm, 
         if (!same_stack && !transient) scratchpad_clear_capture(wm);
     } else if (wm->scratchpad_capture_window_id == window->id && !scratchpad) {
         struct scratchpad *capture = window_manager_find_scratchpad_by_label(wm, wm->scratchpad_capture_label);
-        if (capture && scratchpad_is_visible_on_active_space(capture)) {
+        if (capture && !capture->operation_pending && !capture->operation_failed && scratchpad_is_visible_on_active_space(capture)) {
             char *label = strdup(capture->label);
             scratchpad_clear_capture(wm);
             window_manager_assign_scratchpad_for_window(wm, window, label, SCRATCHPAD_ASSIGN_AUTOMATIC);
@@ -3044,6 +3493,7 @@ bool window_manager_scratchpad_handle_window_focused(struct window_manager *wm, 
     }
 
     if (scratchpad) {
+        if (!window_manager_scratchpad_minimize_event_is_current(wm, window, false)) return true;
         scratchpad_set_active(wm, scratchpad->label);
         scratchpad_update_order(scratchpad, window);
         if (!scratchpad_is_visible_on_active_space(scratchpad)) {
@@ -3054,7 +3504,7 @@ bool window_manager_scratchpad_handle_window_focused(struct window_manager *wm, 
                 scratchpad_all_windows_ordered(scratchpad, true)) {
                 scratchpad->transition = SCRATCHPAD_TRANSITION_IDLE;
             }
-            stack_selector_update_node_with_active_window(&scratchpad->node, window->id);
+            g_scratchpad_io.selector_update(scratchpad, window->id);
         }
         return true;
     }
@@ -3070,10 +3520,11 @@ void window_manager_update_scratchpad_selectors(struct window_manager *wm)
 {
     for (int i = 0; i < buf_len(wm->scratchpads); ++i) {
         struct scratchpad *scratchpad = &wm->scratchpads[i];
+        if (scratchpad->operation_pending || scratchpad->operation_failed) continue;
         if (scratchpad_is_visible_on_active_space(scratchpad)) {
-            stack_selector_update_node(&scratchpad->node);
+            g_scratchpad_io.selector_update(scratchpad, scratchpad->node.window_order[0]);
         } else {
-            stack_selector_destroy_node(&scratchpad->node);
+            g_scratchpad_io.selector_destroy(scratchpad);
         }
     }
 }
@@ -3083,6 +3534,9 @@ bool window_manager_scratchpad_handle_window_ordered(struct window_manager *wm, 
     struct scratchpad *scratchpad = window_manager_find_scratchpad_for_window(wm, window);
     if (!scratchpad) return false;
 
+    if (scratchpad->operation_pending || scratchpad->operation_failed) return true;
+    // AX visibility is owned by AX state/events, never by a late ordering event.
+    if (scratchpad->visibility_backend == SCRATCHPAD_VISIBILITY_AX) return true;
     if (scratchpad->transition == SCRATCHPAD_TRANSITION_HIDING) {
         if (scratchpad_all_windows_ordered(scratchpad, false)) {
             scratchpad->transition = SCRATCHPAD_TRANSITION_IDLE;
@@ -3106,15 +3560,81 @@ bool window_manager_scratchpad_handle_window_ordered(struct window_manager *wm, 
     return true;
 }
 
-void window_manager_scratchpad_recover_windows(void)
+bool window_manager_scratchpad_minimize_event_is_current(struct window_manager *wm, struct window *window, bool minimized)
 {
-    int window_count;
-    uint32_t *window_list = window_manager_existing_application_window_list(NULL, &window_count);
-    if (!window_list) return;
+    struct scratchpad *scratchpad = window_manager_find_scratchpad_for_window(wm, window);
+    if (!scratchpad) return true;
+    if (scratchpad->operation_pending || scratchpad->operation_failed) return false;
+    if (scratchpad->visibility_backend != SCRATCHPAD_VISIBILITY_AX) return true;
+    bool actual;
+    return g_scratchpad_io.ax_read(window, &actual) && actual == minimized;
+}
 
-    if (scripting_addition_order_window_in(window_list, window_count)) {
-        space_manager_refresh_application_windows(&g_space_manager);
+bool window_manager_scratchpad_handle_minimize_event(struct window_manager *wm, struct window *window, bool minimized)
+{
+    struct scratchpad *scratchpad = window_manager_find_scratchpad_for_window(wm, window);
+    if (!scratchpad || scratchpad->visibility_backend != SCRATCHPAD_VISIBILITY_AX) return false;
+    if (scratchpad->operation_pending || scratchpad->operation_failed) return true;
+    bool actual;
+    if (!g_scratchpad_io.ax_read(window, &actual)) return true;
+    if (actual) window_set_flag(window, WINDOW_MINIMIZE);
+    else window_clear_flag(window, WINDOW_MINIMIZE);
+    if (actual != minimized) return true;
+    bool was_visible = scratchpad->visible;
+    scratchpad->visible = scratchpad_is_visible_on_active_space(scratchpad);
+    if (minimized) {
+        if (!scratchpad->visible) g_scratchpad_io.selector_destroy(scratchpad);
+        if (scratchpad_all_windows_ordered(scratchpad, false) && wm->scratchpad_active_label &&
+            string_equals(wm->scratchpad_active_label, scratchpad->label)) scratchpad_clear_active(wm);
+    } else if (!scratchpad->visible) {
+        // A real Dock restore presents the siblings. A stale restore whose
+        // window is already minimized was consumed above and cannot reopen it.
+        if (!scratchpad_present(wm, scratchpad, window)) warn("yabai: %s\n", window_manager_scratchpad_error());
+    } else if (!was_visible) {
+        scratchpad_update_order(scratchpad, window);
+        scratchpad_sync_frames(scratchpad);
+        scratchpad_set_active(wm, scratchpad->label);
+        g_scratchpad_io.selector_update(scratchpad, window->id);
     }
+    return true;
+}
+
+bool window_manager_scratchpad_recover_windows(void)
+{
+    *g_scratchpad_error = '\0';
+    bool success = true;
+    char first_error[sizeof(g_scratchpad_error)] = {0};
+    bool use_sa = !sip_fallbacks_enabled() && g_scratchpad_io.available();
+    // Unlike the SA orphan recovery below, never unminimize ordinary windows
+    // from other applications: only known AX scratch members belong to us.
+    for (int i = 0; i < buf_len(g_window_manager.scratchpads); ++i) {
+        struct scratchpad *scratchpad = &g_window_manager.scratchpads[i];
+        bool recovered = true;
+        if (scratchpad->visibility_backend == SCRATCHPAD_VISIBILITY_AX) {
+            recovered = scratchpad_present(&g_window_manager, scratchpad, NULL);
+        } else if (!use_sa && !scratchpad_all_windows_ordered(scratchpad, true)) {
+            snprintf(g_scratchpad_error, sizeof(g_scratchpad_error), "Cannot recover an SA-hidden stack without its original scripting addition.");
+            recovered = false;
+        }
+        if (!recovered) {
+            if (success) snprintf(first_error, sizeof(first_error), "%s", window_manager_scratchpad_error());
+            success = false;
+        }
+    }
+    if (use_sa) {
+        int window_count;
+        uint32_t *window_list = window_manager_existing_application_window_list(NULL, &window_count);
+        if (window_list) {
+            if (!scripting_addition_order_window_in(window_list, window_count)) {
+                if (success) snprintf(first_error, sizeof(first_error), "%s", scripting_addition_error_message());
+                success = false;
+            } else {
+                space_manager_refresh_application_windows(&g_space_manager);
+            }
+        }
+    }
+    if (!success) snprintf(g_scratchpad_error, sizeof(g_scratchpad_error), "%s", first_error);
+    return success;
 }
 
 static void window_manager_validate_windows_on_space(struct window_manager *wm, struct view *view, uint32_t *window_list, int window_count)

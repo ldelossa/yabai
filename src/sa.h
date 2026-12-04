@@ -7,6 +7,8 @@ extern unsigned char __src_osax_loader[];
 extern unsigned int __src_osax_loader_len;
 
 const char *scripting_addition_error_message(void);
+bool scripting_addition_reject_sip_mode(void);
+bool scripting_addition_available(void);
 int scripting_addition_load(void);
 int scripting_addition_uninstall(void);
 

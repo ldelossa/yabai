@@ -5,7 +5,7 @@ bool g_space_cleaner_enabled = false;
 
 void space_cleaner_run(void)
 {
-    if (!g_space_cleaner_enabled) return;
+    if (sip_fallbacks_enabled() || !g_space_cleaner_enabled) return;
 
     int display_count = 0;
     uint32_t *display_list = display_manager_active_display_list(&display_count);

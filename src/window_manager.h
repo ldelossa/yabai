@@ -1,6 +1,8 @@
 #ifndef WINDOW_MANAGER_H
 #define WINDOW_MANAGER_H
 
+#include "scratchpad_visibility.h"
+
 #define kCPSAllWindows    0x100
 #define kCPSUserGenerated 0x200
 #define kCPSNoWindows     0x400
@@ -21,6 +23,7 @@ enum window_op_error
     WINDOW_OP_ERROR_DEMINIMIZE_FAILED,
     WINDOW_OP_ERROR_MAX_STACK,
     WINDOW_OP_ERROR_SAME_STACK,
+    WINDOW_OP_ERROR_SIP_UNSUPPORTED,
 };
 
 enum purify_mode
@@ -97,6 +100,9 @@ struct scratchpad
     struct scratchpad_member *members;
     struct window_node node;
     enum scratchpad_transition transition;
+    enum scratchpad_visibility_backend visibility_backend;
+    bool operation_pending;
+    bool operation_failed;
     bool visible;
 };
 
@@ -218,7 +224,7 @@ enum window_op_error window_manager_swap_window(struct space_manager *sm, struct
 enum window_op_error window_manager_minimize_window(struct window *window);
 enum window_op_error window_manager_deminimize_window(struct window *window);
 bool window_manager_close_window(struct window *window);
-void window_manager_send_window_to_space(struct space_manager *sm, struct window_manager *wm, struct window *window, uint64_t sid, bool moved_by_rule);
+bool window_manager_send_window_to_space(struct space_manager *sm, struct window_manager *wm, struct window *window, uint64_t sid, bool moved_by_rule);
 struct window *window_manager_create_and_add_window(struct space_manager *sm, struct window_manager *wm, struct application *application, AXUIElementRef window_ref, uint32_t window_id, bool one_shot_rules);
 struct window **window_manager_add_application_windows(struct space_manager *sm, struct window_manager *wm, struct application *application, int *count);
 bool window_manager_add_existing_application_windows(struct space_manager *sm, struct window_manager *wm, struct application *application, int refresh_index);
@@ -241,16 +247,23 @@ bool window_manager_toggle_scratchpad_window_by_label(struct window_manager *wm,
 bool window_manager_show_scratchpad_by_label(struct window_manager *wm, char *label);
 bool window_manager_hide_scratchpad_by_label(struct window_manager *wm, char *label);
 bool window_manager_toggle_scratchpad_window(struct window_manager *wm, struct window *window, int forced_mode);
+// Takes ownership of label on both success and failure.
 bool window_manager_assign_scratchpad_for_window(struct window_manager *wm, struct window *window, char *label, enum scratchpad_assignment assignment);
 bool window_manager_set_scratchpad_for_window(struct window_manager *wm, struct window *window, char *label);
+bool window_manager_set_sip_fallbacks(struct window_manager *wm, bool enabled);
 bool window_manager_scratchpad_can_assign_window(struct window *window);
 bool window_manager_remove_scratchpad_for_window(struct window_manager *wm, struct window *window, bool unfloat);
 bool window_manager_scratchpad_window_frame_changed(struct window_manager *wm, struct window *window, CGRect frame);
 void window_manager_scratchpad_track_window_created(struct window_manager *wm, struct window *window);
 bool window_manager_scratchpad_handle_window_focused(struct window_manager *wm, struct window *window);
 bool window_manager_scratchpad_handle_window_ordered(struct window_manager *wm, struct window *window);
+bool window_manager_scratchpad_handle_minimize_event(struct window_manager *wm, struct window *window, bool minimized);
+bool window_manager_scratchpad_minimize_event_is_current(struct window_manager *wm, struct window *window, bool minimized);
+bool window_manager_set_scratchpad_visibility(struct window_manager *wm, enum scratchpad_visibility_backend mode);
+enum scratchpad_visibility_backend window_manager_scratchpad_visibility(void);
+const char *window_manager_scratchpad_error(void);
 void window_manager_update_scratchpad_selectors(struct window_manager *wm);
-void window_manager_scratchpad_recover_windows(void);
+bool window_manager_scratchpad_recover_windows(void);
 void window_manager_wait_for_native_fullscreen_transition(struct window *window);
 void window_manager_validate_and_check_for_windows_on_space(struct space_manager *sm, struct window_manager *wm, uint64_t sid);
 void window_manager_correct_for_mission_control_changes(struct space_manager *sm, struct window_manager *wm);

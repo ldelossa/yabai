@@ -12,6 +12,17 @@ struct space_workflow_pending_create
 
 static struct space_workflow_pending_create g_space_workflow_pending_create;
 static uint64_t g_space_workflow_generation;
+static _Atomic uint64_t g_space_workflow_focus_generation;
+
+uint64_t space_workflow_focus_result_generation(void)
+{
+    return atomic_load_explicit(&g_space_workflow_focus_generation, memory_order_acquire);
+}
+
+void space_workflow_invalidate_focus_result(void)
+{
+    atomic_fetch_add_explicit(&g_space_workflow_focus_generation, 1, memory_order_acq_rel);
+}
 
 static bool space_workflow_reserve_create(uint32_t did, const char *label)
 {
@@ -22,11 +33,13 @@ static bool space_workflow_reserve_create(uint32_t did, const char *label)
         .generation = ++g_space_workflow_generation,
         .label = label && *label ? strdup(label) : NULL,
     };
+    sip_fallbacks_begin_operation();
     return true;
 }
 
 static void space_workflow_clear_pending_create(void)
 {
+    if (g_space_workflow_pending_create.active) sip_fallbacks_end_operation();
     free(g_space_workflow_pending_create.label);
     memset(&g_space_workflow_pending_create, 0, sizeof(g_space_workflow_pending_create));
 }
@@ -135,6 +148,39 @@ static void space_workflow_deliver_result(const char *message, bool success, boo
     });
 }
 
+static void space_workflow_deliver_sip_result(const char *message, bool success, uint64_t generation)
+{
+    char *copy = strdup(message ? message : "");
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (atomic_load_explicit(&g_space_workflow_focus_generation, memory_order_acquire) == generation) {
+            command_palette_show_space_result(copy, success, success);
+        }
+        free(copy);
+    });
+}
+static void (*g_sip_focus_deliver)(const char *, bool, uint64_t) = space_workflow_deliver_sip_result;
+
+static void space_workflow_sip_completed(void *context, bool success, const char *message)
+{
+    uint64_t generation = *(uint64_t *)context;
+    free(context);
+    if (atomic_load_explicit(&g_space_workflow_focus_generation, memory_order_acquire) == generation) {
+        g_sip_focus_deliver(message, success, generation);
+    }
+}
+
+static void space_workflow_sip_focus(uint64_t sid, uint64_t generation)
+{
+    uint64_t *owner = malloc(sizeof(*owner));
+    if (!owner) { g_sip_focus_deliver("Unable to allocate workspace completion state.", false, generation); return; }
+    *owner = generation;
+    enum sip_focus_result result = sip_space_focus_request(sid, space_workflow_sip_completed, owner);
+    if (result != SIP_FOCUS_PENDING) {
+        free(owner);
+        g_sip_focus_deliver(result == SIP_FOCUS_COMPLETE ? "" : sip_space_focus_error(), result == SIP_FOCUS_COMPLETE, generation);
+    }
+}
+
 static const char *space_workflow_error_message(enum space_op_error error)
 {
     switch (error) {
@@ -143,6 +189,8 @@ static const char *space_workflow_error_message(enum space_op_error error)
     case SPACE_OP_ERROR_DISPLAY_IS_ANIMATING: return "The display is currently animating.";
     case SPACE_OP_ERROR_IN_MISSION_CONTROL:   return "This action is unavailable while Mission Control is active.";
     case SPACE_OP_ERROR_SCRIPTING_ADDITION:   return scripting_addition_error_message();
+    case SPACE_OP_ERROR_SIP_FALLBACK:         return sip_space_focus_error();
+    case SPACE_OP_ERROR_PENDING:              return "Workspace switching is still pending.";
     case SPACE_OP_ERROR_INVALID_TYPE:         return "The selected space type does not support this action.";
     default:                                  return "The space action could not be completed.";
     }
@@ -359,6 +407,7 @@ void space_workflow_handle_request(void *context)
 {
     struct space_workflow_request *request = context;
     if (!request) return;
+    uint64_t focus_generation = atomic_fetch_add_explicit(&g_space_workflow_focus_generation, 1, memory_order_acq_rel) + 1;
 
     switch (request->type) {
     case SPACE_WORKFLOW_PRESENT:
@@ -369,6 +418,7 @@ void space_workflow_handle_request(void *context)
         }
         break;
     case SPACE_WORKFLOW_FOCUS: {
+        if (sip_fallbacks_enabled()) { space_workflow_sip_focus(request->sid, focus_generation); break; }
         enum space_op_error result = space_manager_focus_space(request->sid);
         if (result == SPACE_OP_ERROR_SUCCESS || result == SPACE_OP_ERROR_SAME_SPACE) {
             space_workflow_deliver_result("", true, true);

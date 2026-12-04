@@ -16,6 +16,14 @@ typedef TEST_SIG(function);
 #include "scratch_stack.c"
 #include "stack_order.c"
 #include "sa_protocol.c"
+#include "scratchpad_visibility.c"
+#include "sip_fallbacks.c"
+#include "sip_space_focus.c"
+#include "sip_space_service.c"
+#include "sip_scratch.c"
+#include "sip_palette_response.c"
+#include "sip_scratch_service.c"
+#include "sip_scratch_native.c"
 #include "osax_compat.c"
 #include "modal_style.c"
 #include "native_palette_layout.c"
@@ -36,6 +44,46 @@ typedef TEST_SIG(function);
     TEST_ENTRY(scratch_stack_lookup_by_label)                  \
     TEST_ENTRY(scratch_stack_removal_preserves_frame)          \
     TEST_ENTRY(window_node_reorder_preserves_order)             \
+    TEST_ENTRY(scratch_visibility_selection_and_pinning)       \
+    TEST_ENTRY(scratch_visibility_transaction_and_noops)        \
+    TEST_ENTRY(scratch_visibility_preflight_and_rollback)        \
+    TEST_ENTRY(scratch_visibility_native_ax_roundtrip)           \
+    TEST_ENTRY(scratch_visibility_native_policy_and_spaces)      \
+    TEST_ENTRY(scratch_visibility_native_events_and_destroy)     \
+    TEST_ENTRY(scratch_visibility_native_assignment_removal_recovery) \
+    TEST_ENTRY(scratch_visibility_config_and_palette_failure)    \
+    TEST_ENTRY(scratch_visibility_transfer_failure_preserves_original) \
+    TEST_ENTRY(sip_policy_startup_csr_detection)                \
+    TEST_ENTRY(sip_policy_auto_overrides_use_startup_snapshot)   \
+    TEST_ENTRY(sip_policy_selection_and_reservations)            \
+    TEST_ENTRY(sip_policy_all_sa_writes_are_denied)               \
+    TEST_ENTRY(sip_policy_frame_paths_bypass_proxies)             \
+    TEST_ENTRY(sip_policy_rejects_before_layout_or_metadata_changes) \
+    TEST_ENTRY(sip_policy_config_and_legacy_selector_gating)      \
+    TEST_ENTRY(sip_policy_mode_changes_require_restored_idle_stacks) \
+    TEST_ENTRY(sip_focus_world_and_ax_identity_mapping)          \
+    TEST_ENTRY(sip_focus_only_observed_arrival_completes)         \
+    TEST_ENTRY(sip_focus_preflight_preserves_user_mission_control) \
+    TEST_ENTRY(sip_focus_cancels_on_input_topology_and_provider_changes) \
+    TEST_ENTRY(sip_focus_timeouts_rejection_and_stale_generations) \
+    TEST_ENTRY(sip_focus_rechecks_after_locating_before_press)    \
+    TEST_ENTRY(sip_scratch_waits_for_placement_then_visibility)   \
+    TEST_ENTRY(sip_scratch_partial_or_unavailable_move_never_restores) \
+    TEST_ENTRY(sip_scratch_failed_write_rolls_back_attempted_members) \
+    TEST_ENTRY(sip_scratch_cancellation_and_identity_prevent_commit) \
+    TEST_ENTRY(sip_scratch_toggle_sticky_noop_and_stale_generation) \
+    TEST_ENTRY(sip_scratch_capability_preflight_before_any_mutation) \
+    TEST_ENTRY(sip_scratch_service_serializes_and_ignores_stale_timers) \
+    TEST_ENTRY(sip_scratch_socket_and_captured_owners_wait_for_observation) \
+    TEST_ENTRY(sip_scratch_native_ui_generation_and_disconnected_failure) \
+    TEST_ENTRY(sip_scratch_native_commit_waits_and_preserves_restore_frames) \
+    TEST_ENTRY(sip_scratch_native_reused_identity_and_late_events_are_fenced) \
+    TEST_ENTRY(sip_service_reserves_mode_and_coalesces_notifications) \
+    TEST_ENTRY(sip_service_native_completion_respects_ui_owner)   \
+    TEST_ENTRY(sip_service_cli_socket_stays_open_until_observed_result) \
+    TEST_ENTRY(sip_service_rejects_ambiguous_display_and_chained_focus) \
+    TEST_ENTRY(sip_captured_palette_preserves_response_and_request_until_done) \
+    TEST_ENTRY(sip_captured_palette_failure_and_stale_ui_cleanup) \
     TEST_ENTRY(sa_handshake_framing)                            \
     TEST_ENTRY(sa_capability_preflight)                         \
     TEST_ENTRY(sa_handshake_socket_errors)                      \

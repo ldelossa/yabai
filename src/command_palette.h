@@ -60,6 +60,7 @@ struct command_palette_execution_request
     uint64_t sid;
     uint32_t wid;
     bool from_ui;
+    uint64_t completion_generation;
 };
 
 extern const struct command_palette_action g_command_palette_actions[];

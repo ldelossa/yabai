@@ -36,6 +36,8 @@ extern bool g_verbose;
 #define COMMAND_CONFIG_STATUS_ISLAND_ORDER     "status_island_workspace_order"
 #define COMMAND_CONFIG_SPACE_CLEANER           "space_cleaner"
 #define COMMAND_CONFIG_MODAL_STYLE            "modal_style"
+#define COMMAND_CONFIG_SCRATCHPAD_VISIBILITY    "scratchpad_visibility"
+#define COMMAND_CONFIG_SIP_FALLBACKS           "sip-fallbacks"
 #define COMMAND_CONFIG_OPACITY               "window_opacity"
 #define COMMAND_CONFIG_OPACITY_DURATION      "window_opacity_duration"
 #define COMMAND_CONFIG_ANIMATION_DURATION    "window_animation_duration"
@@ -1163,6 +1165,104 @@ static struct selector parse_insert_selector(FILE *rsp, char **message)
     return result;
 }
 
+static FILE *g_sip_deferred_response;
+static message_response_completion g_sip_response_completion;
+static void *g_sip_response_context;
+
+bool message_response_is_deferred(FILE *rsp)
+{
+    return rsp && rsp == g_sip_deferred_response;
+}
+
+bool message_response_attach_completion(FILE *rsp, message_response_completion done, void *context)
+{
+    if (!message_response_is_deferred(rsp) || !done) return false;
+    if (g_sip_response_completion) return g_sip_response_completion == done && g_sip_response_context == context;
+    g_sip_response_completion = done;
+    g_sip_response_context = context;
+    return true;
+}
+
+static void message_sip_focus_completed(void *context, bool success, const char *message)
+{
+    FILE *rsp = context;
+    message_response_completion done = NULL;
+    void *owner = NULL;
+    if (g_sip_deferred_response == rsp) {
+        done = g_sip_response_completion;
+        owner = g_sip_response_context;
+        g_sip_deferred_response = NULL;
+        g_sip_response_completion = NULL;
+        g_sip_response_context = NULL;
+    }
+    if (!success) daemon_fail(rsp, "%s\n", message);
+    fflush(rsp);
+    fclose(rsp);
+    if (done) done(owner, success, message);
+}
+
+static void message_sip_focus(FILE *rsp, uint64_t sid, uint32_t display, char *remaining)
+{
+    if (token_is_valid(get_token(&remaining))) {
+        daemon_fail(rsp, "SIP workspace focus cannot be followed by chained operations; send a separate request.\n");
+        return;
+    }
+    if (g_sip_deferred_response) {
+        daemon_fail(rsp, "A CLI workspace switch is already pending.\n");
+        return;
+    }
+    enum sip_focus_result result = sip_space_focus_request_for_display(sid, display, message_sip_focus_completed, rsp);
+    if (result == SIP_FOCUS_PENDING) {
+        g_sip_deferred_response = rsp;
+        g_sip_response_completion = NULL;
+        g_sip_response_context = NULL;
+    } else if (result == SIP_FOCUS_FAILED) daemon_fail(rsp, "%s\n", sip_space_focus_error());
+}
+
+static void message_sip_scratch(FILE *rsp, const char *label, enum sip_scratch_action action, char *remaining)
+{
+    if (remaining && token_is_valid(get_token(&remaining))) {
+        daemon_fail(rsp, "SIP scratch operations cannot be followed by chained operations; send a separate request.\n");
+        return;
+    }
+    if (g_sip_deferred_response) { daemon_fail(rsp, "A SIP operation response is already pending.\n"); return; }
+    enum sip_scratch_result result = sip_scratch_request(label, action, message_sip_focus_completed, rsp);
+    if (result == SIP_SCRATCH_PENDING) {
+        g_sip_deferred_response = rsp;
+        g_sip_response_completion = NULL;
+        g_sip_response_context = NULL;
+    } else if (result == SIP_SCRATCH_FAILED) daemon_fail(rsp, "%s\n", sip_scratch_error());
+}
+
+static bool sip_fallbacks_reject_config(FILE *rsp, struct token command, char *message)
+{
+    if (!sip_fallbacks_enabled()) return false;
+    struct token value = get_token(&message);
+    if (!token_is_valid(value)) return false;
+    bool denied = token_equals(command, COMMAND_CONFIG_OPACITY) ||
+                  token_equals(command, COMMAND_CONFIG_ACTIVE_WINDOW_OPACITY) ||
+                  token_equals(command, COMMAND_CONFIG_NORMAL_WINDOW_OPACITY) ||
+                  token_equals(command, COMMAND_CONFIG_SHADOW) ||
+                  (token_equals(command, COMMAND_CONFIG_SPACE_CLEANER) && token_equals(value, ARGUMENT_COMMON_VAL_ON));
+    if (denied) daemon_fail(rsp, "%s\n", sip_fallbacks_unsupported_message());
+    return denied;
+}
+
+static bool sip_fallbacks_reject_window(FILE *rsp, struct token command, char *message)
+{
+    if (!sip_fallbacks_enabled()) return false;
+    bool denied = token_equals(command, COMMAND_WINDOW_DISPLAY) || token_equals(command, COMMAND_WINDOW_SPACE) ||
+                  token_equals(command, COMMAND_WINDOW_SUB_LAYER) || token_equals(command, COMMAND_WINDOW_OPACITY) ||
+                  token_equals(command, COMMAND_WINDOW_RAISE) || token_equals(command, COMMAND_WINDOW_LOWER);
+    if (token_equals(command, COMMAND_WINDOW_TOGGLE)) {
+        struct token value = get_token(&message);
+        denied = token_equals(value, ARGUMENT_WINDOW_TOGGLE_STICKY) ||
+                 token_equals(value, ARGUMENT_WINDOW_TOGGLE_SHADOW) || token_equals(value, ARGUMENT_WINDOW_TOGGLE_PIP);
+    }
+    if (denied) daemon_fail(rsp, "%s\n", sip_fallbacks_unsupported_message());
+    return denied;
+}
+
 static void handle_domain_config(FILE *rsp, struct token domain, char *message)
 {
     TIME_FUNCTION;
@@ -1181,6 +1281,7 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
     }
 
     for (; token_is_valid(command); command = get_token(&message)) {
+        if (sip_fallbacks_reject_config(rsp, command, message)) return;
         if (token_equals(command, COMMAND_CONFIG_DEBUG_OUTPUT)) {
             struct token value = get_token(&message);
             if (!token_is_valid(value)) {
@@ -1310,6 +1411,18 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
             } else {
                 daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
             }
+        } else if (token_equals(command, COMMAND_CONFIG_SIP_FALLBACKS)) {
+            struct token value = get_token(&message);
+            if (!token_is_valid(value)) {
+                fprintf(rsp, "%s\n", bool_str[sip_fallbacks_enabled()]);
+            } else if (token_equals(value, "auto") || token_equals(value, ARGUMENT_COMMON_VAL_ON) || token_equals(value, ARGUMENT_COMMON_VAL_OFF)) {
+                bool enabled = token_equals(value, "auto") ? sip_fallbacks_auto_enabled() : token_equals(value, ARGUMENT_COMMON_VAL_ON);
+                if (!window_manager_set_sip_fallbacks(&g_window_manager, enabled)) {
+                    daemon_fail(rsp, "%s\n", window_manager_scratchpad_error());
+                }
+            } else {
+                daemon_fail(rsp, "sip-fallbacks expects auto, on or off.\n");
+            }
         } else if (token_equals(command, COMMAND_CONFIG_SPACE_CLEANER)) {
             struct token value = get_token(&message);
             if (!token_is_valid(value)) {
@@ -1321,6 +1434,22 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
                 space_cleaner_run();
             } else {
                 daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
+            }
+        } else if (token_equals(command, COMMAND_CONFIG_SCRATCHPAD_VISIBILITY)) {
+            struct token value = get_token(&message);
+            if (!token_is_valid(value)) {
+                const char *names[] = { "auto", "scripting-addition", "accessibility" };
+                fprintf(rsp, "%s\n", names[window_manager_scratchpad_visibility()]);
+            } else {
+                enum scratchpad_visibility_backend mode;
+                if (token_equals(value, "auto")) mode = SCRATCHPAD_VISIBILITY_AUTO;
+                else if (token_equals(value, "scripting-addition")) mode = SCRATCHPAD_VISIBILITY_SA;
+                else if (token_equals(value, "accessibility")) mode = SCRATCHPAD_VISIBILITY_AX;
+                else {
+                    daemon_fail(rsp, "scratchpad_visibility must be auto, scripting-addition or accessibility.\n");
+                    return;
+                }
+                if (!window_manager_set_scratchpad_visibility(&g_window_manager, mode)) daemon_fail(rsp, "%s\n", window_manager_scratchpad_error());
             }
         } else if (token_equals(command, COMMAND_CONFIG_MODAL_STYLE)) {
             struct token value = get_token(&message);
@@ -1402,7 +1531,7 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
             if (value.type == TOKEN_TYPE_INVALID) {
                 fprintf(rsp, "%f\n", g_window_manager.window_animation_duration);
             } else if (value.type == TOKEN_TYPE_FLOAT) {
-                if (value.float_value == 0.0f) {
+                if (sip_fallbacks_enabled() || value.float_value == 0.0f) {
                     g_window_manager.window_animation_duration = value.float_value;
                 } else if (!scripting_addition_is_sip_friendly()) {
                     daemon_fail(rsp, "command '%.*s' for domain '%.*s' requires System Integrity Protection to be partially disabled! ignoring request..\n", command.length, command.text, domain.length, domain.text);
@@ -1835,6 +1964,7 @@ static void handle_domain_display(FILE *rsp, struct token domain, char *message)
     } else if (token_equals(command, COMMAND_DISPLAY_SPACE)) {
         struct selector selector = parse_space_selector(rsp, &message, display_space_id(acting_did), false);
         if (selector.did_parse && selector.sid) {
+            if (sip_fallbacks_enabled()) { message_sip_focus(rsp, selector.sid, acting_did, message); return; }
             enum space_op_error result = display_manager_focus_space(acting_did, selector.sid);
             if (result == SPACE_OP_ERROR_SAME_DISPLAY) {
                 daemon_fail(rsp, "acting display does not contain the given space.\n");
@@ -1886,6 +2016,7 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
         if (token_equals(command, COMMAND_SPACE_FOCUS)) {
             struct selector selector = parse_space_selector(rsp, &message, acting_sid, false);
             if (selector.did_parse && selector.sid) {
+                if (sip_fallbacks_enabled()) { message_sip_focus(rsp, selector.sid, 0, message); return; }
                 enum space_op_error result = space_manager_focus_space(selector.sid);
                 if (result == SPACE_OP_ERROR_SAME_SPACE) {
                     daemon_fail(rsp, "cannot focus an already focused space.\n");
@@ -2104,9 +2235,11 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
                     daemon_fail(rsp, "cannot toggle gap for a non-managed space.\n");
                 }
             } else if (token_equals(value, ARGUMENT_SPACE_TGL_MC)) {
-                space_manager_toggle_mission_control(acting_sid);
+                if (sip_fallbacks_enabled()) daemon_fail(rsp, "%s\n", sip_fallbacks_unsupported_message());
+                else space_manager_toggle_mission_control(acting_sid);
             } else if (token_equals(value, ARGUMENT_SPACE_TGL_SD)) {
-                space_manager_toggle_show_desktop(acting_sid);
+                if (sip_fallbacks_enabled()) daemon_fail(rsp, "%s\n", sip_fallbacks_unsupported_message());
+                else space_manager_toggle_show_desktop(acting_sid);
             } else {
                 daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
             }
@@ -2166,6 +2299,11 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
     }
 
     for (; token_is_valid(command); command = get_token(&message)) {
+        if (sip_fallbacks_enabled() && sip_scratch_busy()) {
+            daemon_fail(rsp, "Wait for the pending SIP scratch operation before issuing another window operation.\n");
+            return;
+        }
+        if (sip_fallbacks_reject_window(rsp, command, message)) return;
         if (!acting_window &&
             !token_equals(command, COMMAND_WINDOW_FOCUS) &&
             !token_equals(command, COMMAND_WINDOW_CLOSE) &&
@@ -2252,7 +2390,7 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
                 if (space_is_fullscreen(sid)) {
                     daemon_fail(rsp, "can not move window to a macOS fullscreen space!\n");
                 } else {
-                    window_manager_send_window_to_space(&g_space_manager, &g_window_manager, acting_window, sid, false);
+                    if (!window_manager_send_window_to_space(&g_space_manager, &g_window_manager, acting_window, sid, false)) daemon_fail(rsp, "%s\n", sip_fallbacks_unsupported_message());
                 }
             }
         } else if (token_equals(command, COMMAND_WINDOW_SPACE)) {
@@ -2261,14 +2399,16 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
                 if (space_is_fullscreen(selector.sid)) {
                     daemon_fail(rsp, "can not move window to a macOS fullscreen space!\n");
                 } else {
-                    window_manager_send_window_to_space(&g_space_manager, &g_window_manager, acting_window, selector.sid, false);
+                    if (!window_manager_send_window_to_space(&g_space_manager, &g_window_manager, acting_window, selector.sid, false)) daemon_fail(rsp, "%s\n", sip_fallbacks_unsupported_message());
                 }
             }
         } else if (token_equals(command, COMMAND_WINDOW_SWAP)) {
             struct selector selector = parse_window_selector(rsp, &message, acting_window, false);
             if (selector.did_parse && selector.window) {
                 enum window_op_error result = window_manager_swap_window(&g_space_manager, &g_window_manager, acting_window, selector.window);
-                if (result == WINDOW_OP_ERROR_INVALID_SRC_VIEW) {
+                if (result == WINDOW_OP_ERROR_SIP_UNSUPPORTED) {
+                    daemon_fail(rsp, "%s\n", sip_fallbacks_unsupported_message());
+                } else if (result == WINDOW_OP_ERROR_INVALID_SRC_VIEW) {
                     daemon_fail(rsp, "the acting window is not within a bsp space.\n");
                 } else if (result == WINDOW_OP_ERROR_INVALID_DST_VIEW) {
                     daemon_fail(rsp, "the selected window is not within a bsp space.\n");
@@ -2286,7 +2426,9 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
             struct selector selector = parse_window_selector(rsp, &message, acting_window, false);
             if (selector.did_parse && selector.window) {
                 enum window_op_error result = window_manager_warp_window(&g_space_manager, &g_window_manager, acting_window, selector.window);
-                if (result == WINDOW_OP_ERROR_INVALID_SRC_VIEW) {
+                if (result == WINDOW_OP_ERROR_SIP_UNSUPPORTED) {
+                    daemon_fail(rsp, "%s\n", sip_fallbacks_unsupported_message());
+                } else if (result == WINDOW_OP_ERROR_INVALID_SRC_VIEW) {
                     daemon_fail(rsp, "the acting window is not within a bsp space.\n");
                 } else if (result == WINDOW_OP_ERROR_INVALID_DST_VIEW) {
                     daemon_fail(rsp, "the selected window is not within a bsp space.\n");
@@ -2304,7 +2446,9 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
             struct selector selector = parse_window_selector(rsp, &message, acting_window, false);
             if (selector.did_parse && selector.window) {
                 enum window_op_error result = window_manager_stack_window(&g_space_manager, &g_window_manager, acting_window, selector.window);
-                if (result == WINDOW_OP_ERROR_INVALID_SRC_NODE) {
+                if (result == WINDOW_OP_ERROR_SIP_UNSUPPORTED) {
+                    daemon_fail(rsp, "%s\n", sip_fallbacks_unsupported_message());
+                } else if (result == WINDOW_OP_ERROR_INVALID_SRC_NODE) {
                     daemon_fail(rsp, "the acting window is not managed.\n");
                 } else if (result == WINDOW_OP_ERROR_MAX_STACK) {
                     daemon_fail(rsp, "cannot stack window, max capacity of %d reached.\n", NODE_MAX_WINDOW_COUNT);
@@ -2475,7 +2619,10 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
                 } else {
                     daemon_fail(rsp, "could not locate the window to act on!\n");
                 }
-            } else if (!window_manager_toggle_scratchpad_window_by_label(&g_window_manager, value.text)) {
+            } else if (window_manager_find_scratchpad_by_label(&g_window_manager, value.text)) {
+                if (sip_fallbacks_enabled()) { message_sip_scratch(rsp, value.text, SIP_SCRATCH_TOGGLE, message); return; }
+                if (!window_manager_toggle_scratchpad_window_by_label(&g_window_manager, value.text)) daemon_fail(rsp, "%s\n", window_manager_scratchpad_error());
+            } else {
                 daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
             }
         } else if (token_equals(command, COMMAND_WINDOW_SUB_LAYER)) {
@@ -2544,15 +2691,15 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
             char *label;
             struct token token = get_token(&message);
             if (token_is_valid(token) && token_equals(token, ARGUMENT_WINDOW_SCRATCHPAD_RECOVER)) {
-                window_manager_scratchpad_recover_windows();
+                if (!window_manager_scratchpad_recover_windows()) daemon_fail(rsp, "%s\n", window_manager_scratchpad_error());
             } else if (parse_label(rsp, token, LABEL_WINDOW, &label)) {
                 if (label) {
                     if (!window_manager_set_scratchpad_for_window(&g_window_manager, acting_window, label)) {
-                        daemon_fail(rsp, "the selected scratch stack cannot accept another window!\n");
+                        daemon_fail(rsp, "%s\n", window_manager_scratchpad_error());
                     }
                 } else {
                     if (!window_manager_remove_scratchpad_for_window(&g_window_manager, acting_window, true)) {
-                        daemon_fail(rsp, "the selected window was not assigned to a scratchpad!\n");
+                        daemon_fail(rsp, "%s\n", window_manager_scratchpad_error());
                     }
                 }
             }
@@ -2561,9 +2708,10 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
             struct token token = get_token(&message);
             if (parse_label(rsp, token, LABEL_WINDOW, &label)) {
                 if (label) {
+                    if (sip_fallbacks_enabled()) { message_sip_scratch(rsp, label, SIP_SCRATCH_SHOW, message); free(label); return; }
                     bool shown = window_manager_show_scratchpad_by_label(&g_window_manager, label);
                     free(label);
-                    if (!shown) daemon_fail(rsp, "could not show scratch stack '%.*s'!\n", token.length, token.text);
+                    if (!shown) daemon_fail(rsp, "%s\n", window_manager_scratchpad_error());
                 } else {
                     daemon_fail(rsp, "command '%s' requires a scratch label.\n", COMMAND_WINDOW_SCRATCHPAD_SHOW);
                 }
@@ -2573,9 +2721,10 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
             struct token token = get_token(&message);
             if (parse_label(rsp, token, LABEL_WINDOW, &label)) {
                 if (label) {
+                    if (sip_fallbacks_enabled()) { message_sip_scratch(rsp, label, SIP_SCRATCH_HIDE, message); free(label); return; }
                     bool hidden = window_manager_hide_scratchpad_by_label(&g_window_manager, label);
                     free(label);
-                    if (!hidden) daemon_fail(rsp, "could not hide scratch stack '%.*s'!\n", token.length, token.text);
+                    if (!hidden) daemon_fail(rsp, "%s\n", window_manager_scratchpad_error());
                 } else {
                     daemon_fail(rsp, "command '%s' requires a scratch label.\n", COMMAND_WINDOW_SCRATCHPAD_HIDE);
                 }

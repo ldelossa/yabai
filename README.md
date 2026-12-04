@@ -67,6 +67,75 @@ Stack layouts and stacked BSP leaves receive a compact, clickable application-ic
 
 Scratchpad labels can hold multiple windows in one shared frame, and newly focused top-level windows automatically join the active scratch stack.
 
+SIP-compatible behavior is experimental and defaults to `auto`.
+At daemon startup, yabai reads the SIP protections relevant to loading its scripting addition (SA).
+If either protection is active or the check fails, yabai selects the unprivileged backends.
+If SIP permits loading the SA, yabai keeps normal backend policy even if no compatible SA is loaded.
+This does not change SIP, load the SA or switch backends in response to SA failures.
+
+```sh
+# Read the effective backend policy (on or off).
+yabai -m config sip-fallbacks
+
+# Override detection, or return to the startup decision.
+yabai -m config sip-fallbacks on
+yabai -m config sip-fallbacks off
+yabai -m config sip-fallbacks auto
+```
+
+With the mode on, scratch stacks use per-window Accessibility minimize/restore and all frame updates bypass SA-backed proxy animation.
+Configured animation duration is retained, but its effective duration is zero in this mode.
+With the mode off, scratch visibility requires the scripting addition; it does not silently enable the AX prototype.
+
+The legacy, unreleased `scratchpad_visibility` selector is subordinate to `sip-fallbacks`.
+`auto` follows the global mode, conflicting explicit backend selections are rejected, and querying it reports the effective backend.
+It cannot enable Accessibility while `sip-fallbacks` is off or select SA ordering while it is on.
+
+Unsupported opacity, layer, sticky, shadow, generic PiP and relative-order requests fail explicitly rather than pretending to apply.
+Basic AX tiling, resizing and floating remain available without these cosmetic effects.
+Workspace selection has an experimental Mission Control Accessibility backend: the chooser, island, `space --focus` and `display --space` share observed completion rather than treating an accepted action as success.
+Mission Control opens visibly; an already-open user interaction, ambiguous desktop/provider, changed topology, input intervention or timeout causes a clear failure.
+`display --space` may activate the selected display in this mode, unlike the normal backend's focus-preserving operation.
+SIP CLI focus must not be followed by chained operations; use separate requests.
+Workspace lifecycle/reordering, cross-display `space --switch`, manual MC/show-desktop toggles and generic cross-Space window transfer remain unsupported.
+Automatic space cleanup is suppressed while the mode is on; no background Mission Control deletion is attempted.
+Existing privileged effects are not automatically undone when changing mode.
+
+Accessibility mode requires the normal macOS Accessibility permission and windows that support minimization.
+
+It preserves scratch membership, shared-frame bookkeeping and MRU order, skips SA-backed frame animations, and does not minimize other windows belonging to the same application.
+
+Minimization follows macOS Dock settings and animations, including “Minimize windows into application icon”; this is not the SA's invisible ordering operation.
+
+Explicit scratch show/hide/label-toggle requests wait for observed per-window visibility instead of treating an accepted AX setter as completion.
+They cannot be followed by chained commands; other window commands are refused while the scratch transaction is pending.
+Assignment, removal and recovery retain conservative synchronous readback: assignment requires members already on the active Space (or sticky), and removal requires the selected member there.
+
+Cross-Space scratch reveal has an experimental modern, non-SA bridged-move candidate.
+Every member must be observed on the captured current desktop before any restore, frame or focus request.
+Missing support, partial or unobserved movement, changed identities/desktop/input and timeout fail explicitly, preserving membership and saved restore frames.
+Some windows may remain moved after failure; no atomic movement rollback or retry through a privileged/old-Space workaround is claimed.
+Visibility rollback is bounded and reports observed versus incomplete state; delayed application events can still require an explicit retry.
+After a failed transaction, late automatic focus/order/frame/visibility callbacks cannot re-present the stack; use an explicit successful show/hide retry before normal reconciliation or mode changes.
+Focus is requested only after placement/visibility checks; acceptance of foreground focus and exact application frame dimensions are not guaranteed.
+
+Mission Control desktop selection does not establish cross-Space window relocation.
+Both native backends remain unverified on real macOS27.2.1: synthetic fixtures and compilation are not proof of actual provider hierarchy, private-move support, app animations or AX identity lifetime.
+Scratch actions do not manipulate MC controls and use only the existing cached MC-state guard; close MC before a separately approved trial.
+
+Restore all scratch members before changing `sip-fallbacks`, because a hidden stack remains tied to the backend that hid it.
+Mode changes are also rejected while scratch transitions, unresolved failed transactions, window animations or asynchronous workspace/window transactions are pending.
+
+Accessibility cannot unminimize a window that was previously ordered out by an unavailable SA.
+
+In Accessibility mode, `window --scratchpad recover` restores only known scratch members, leaving ordinary minimized windows alone.
+
+After a daemon restart loses membership, restore untracked minimized windows from the Dock and assign them again.
+
+Do not use a failed toggle alone as the signal to launch another application instance, such as `toggle terminal || open ...`: an existing stack can fail to reveal because of capability or Space restrictions.
+
+Check scratch membership separately before deciding to create a new window.
+
 The selector supports click-to-focus, native hover previews, drag reordering, drag-out removal, and moves between stacks.
 
 Optional auto-collapse reduces every selector to a liquid-glass edge handle until it is hovered or revealed by keyboard stack cycling.
@@ -143,6 +212,8 @@ The layout-cycle workflow rotates through `stack`, `bsp`, and `float`.
 | `status_island` | `on`, `off` | `on` |
 | `status_island_workspace_order` | `index`, `alphabetical`, `creation` | `index` |
 | `modal_style` | `default`, `compact` | `default` |
+| `sip-fallbacks` | `auto`, `on`, `off` | `auto` |
+| `scratchpad_visibility` | Legacy selector; `auto` follows `sip-fallbacks` | Effective backend |
 | `space_cleaner` | `on`, `off` | `off` |
 
 `modal_style` controls the compactness of the command palette and island menus.

@@ -35,6 +35,7 @@ static void update_window_notifications(void)
 
 static void window_did_receive_focus(struct window_manager *wm, struct mouse_state *ms, struct window *window)
 {
+    if (!window_manager_scratchpad_minimize_event_is_current(wm, window, false)) return;
     struct window *focused_window = window_manager_find_window(wm, wm->focused_window_id);
     if (focused_window && focused_window != window && window_space(focused_window->id) == window_space(window->id)) {
         window_manager_set_window_opacity(wm, focused_window, g_window_manager.normal_window_opacity);
@@ -859,6 +860,7 @@ static EVENT_HANDLER(WINDOW_MINIMIZED)
         return;
     }
 
+    if (!window_manager_scratchpad_minimize_event_is_current(&g_window_manager, window, true)) return;
     debug("%s: %s %d\n", __FUNCTION__, window->application->name, window->id);
     window_set_flag(window, WINDOW_MINIMIZE);
 
@@ -891,6 +893,7 @@ static EVENT_HANDLER(WINDOW_MINIMIZED)
         window_manager_purify_window(&g_window_manager, window);
     }
 
+    window_manager_scratchpad_handle_minimize_event(&g_window_manager, window, true);
     event_signal_push(SIGNAL_WINDOW_MINIMIZED, window);
     status_island_invalidate();
 }
@@ -905,6 +908,7 @@ static EVENT_HANDLER(WINDOW_DEMINIMIZED)
         return;
     }
 
+    if (!window_manager_scratchpad_minimize_event_is_current(&g_window_manager, window, false)) return;
     window_clear_flag(window, WINDOW_MINIMIZE);
 
     if (window_ax_can_move(window)) {
@@ -925,7 +929,7 @@ static EVENT_HANDLER(WINDOW_DEMINIMIZED)
     if (window->subrole) CFRelease(window->subrole);
     window->subrole = window_ax_subrole(window);
 
-    if (window->scratchpad) {
+    if (window->scratchpad && !window_manager_scratchpad_handle_minimize_event(&g_window_manager, window, false)) {
         window_manager_toggle_scratchpad_window(&g_window_manager, window, 3);
     }
 
@@ -1066,6 +1070,7 @@ static EVENT_HANDLER(SPACE_CHANGED)
     stack_selector_update_all();
     status_island_invalidate();
     event_signal_push(SIGNAL_SPACE_CHANGED, NULL);
+    sip_space_focus_notify();
     space_cleaner_run();
 }
 
@@ -1328,7 +1333,7 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
             if (new_point.y < bounds.origin.y) new_point.y = bounds.origin.y;
         }
 
-        if (!scripting_addition_move_window(g_mouse_state.window->id, new_point.x, new_point.y)) {
+        if (sip_fallbacks_enabled() || !scripting_addition_move_window(g_mouse_state.window->id, new_point.x, new_point.y)) {
             window_manager_move_window(g_mouse_state.window, new_point.x, new_point.y);
         }
     } else if (g_mouse_state.current_action == MOUSE_MODE_RESIZE) {
@@ -1794,6 +1799,16 @@ static EVENT_HANDLER(SPACE_WORKFLOW_REQUEST)
     space_workflow_handle_request(context);
 }
 
+static EVENT_HANDLER(SIP_FOCUS_TICK)
+{
+    sip_space_focus_tick((uint64_t)(uintptr_t)context, true);
+}
+
+static EVENT_HANDLER(SIP_SCRATCH_TICK)
+{
+    sip_scratch_tick((uint64_t)(uintptr_t)context, true);
+}
+
 static EVENT_HANDLER(DAEMON_MESSAGE)
 {
     TIME_FUNCTION;
@@ -1816,8 +1831,10 @@ static EVENT_HANDLER(DAEMON_MESSAGE)
             debug_message(__FUNCTION__, message);
             handle_message(rsp, message);
 
-            fflush(rsp);
-            fclose(rsp);
+            if (!message_response_is_deferred(rsp)) {
+                fflush(rsp);
+                fclose(rsp);
+            }
 
             return;
         }
@@ -1855,6 +1872,9 @@ static void *event_loop_run(void *context)
 #undef EVENT_TYPE_ENTRY
             }
 
+            enum event_type observed = __atomic_load_n(&next->type, __ATOMIC_RELAXED);
+            if (observed == WINDOW_MINIMIZED || observed == WINDOW_DEMINIMIZED || observed == WINDOW_DESTROYED ||
+                observed == WINDOW_FOCUSED || observed == SPACE_CHANGED || observed == DISPLAY_CHANGED) sip_scratch_notify();
             event_signal_flush();
             ts_reset();
 

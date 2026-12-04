@@ -11,6 +11,7 @@ static void command_palette_execute_scratchpad_remove(FILE *rsp, bool from_ui, u
 static void command_palette_execute_scratchpad_show(FILE *rsp, bool from_ui, char *target_label);
 static void command_palette_execute_scratchpad_hide(FILE *rsp, bool from_ui, char *target_label);
 void command_palette_show_scratchpad_label_input(void);
+static void command_palette_sip_scratch(FILE *, bool, const char *, enum sip_scratch_action);
 
 const struct command_palette_action g_command_palette_actions[] =
 {
@@ -424,9 +425,13 @@ static void command_palette_execute_scratchpad_add(FILE *rsp, bool from_ui, char
 
     char *label = strdup((target_label && *target_label) ? target_label
                         : (scratchpad ? scratchpad->label : COMMAND_PALETTE_DEFAULT_SCRATCHPAD_LABEL));
-    if (!label || !window_manager_assign_scratchpad_for_window(&g_window_manager, window, label, SCRATCHPAD_ASSIGN_PALETTE)) {
-        free(label);
-        command_palette_finish_scratchpad_action(rsp, from_ui, false, "Unable to add the focused window to the scratch stack.");
+    if (!label) {
+        command_palette_finish_scratchpad_action(rsp, from_ui, false, "Unable to allocate the scratch label.");
+        return;
+    }
+    // Assignment consumes the label on both success and failure.
+    if (!window_manager_assign_scratchpad_for_window(&g_window_manager, window, label, SCRATCHPAD_ASSIGN_PALETTE)) {
+        command_palette_finish_scratchpad_action(rsp, from_ui, false, window_manager_scratchpad_error());
         return;
     }
 
@@ -448,7 +453,7 @@ static void command_palette_execute_scratchpad_remove(FILE *rsp, bool from_ui, u
     }
 
     if (!window_manager_remove_scratchpad_for_window(&g_window_manager, window, true)) {
-        command_palette_finish_scratchpad_action(rsp, from_ui, false, "Unable to remove the focused window from its scratch stack.");
+        command_palette_finish_scratchpad_action(rsp, from_ui, false, window_manager_scratchpad_error());
         return;
     }
 
@@ -466,8 +471,9 @@ static void command_palette_execute_scratchpad_show(FILE *rsp, bool from_ui, cha
         return;
     }
 
+    if (sip_fallbacks_enabled()) { command_palette_sip_scratch(rsp, from_ui, target_label, SIP_SCRATCH_SHOW); return; }
     if (!window_manager_show_scratchpad_by_label(&g_window_manager, target_label)) {
-        command_palette_finish_scratchpad_action(rsp, from_ui, false, "Unable to show the scratch stack.");
+        command_palette_finish_scratchpad_action(rsp, from_ui, false, window_manager_scratchpad_error());
         return;
     }
 
@@ -485,8 +491,9 @@ static void command_palette_execute_scratchpad_hide(FILE *rsp, bool from_ui, cha
         return;
     }
 
+    if (sip_fallbacks_enabled()) { command_palette_sip_scratch(rsp, from_ui, target_label, SIP_SCRATCH_HIDE); return; }
     if (!window_manager_hide_scratchpad_by_label(&g_window_manager, target_label)) {
-        command_palette_finish_scratchpad_action(rsp, from_ui, false, "Unable to hide the scratch stack.");
+        command_palette_finish_scratchpad_action(rsp, from_ui, false, window_manager_scratchpad_error());
         return;
     }
 
@@ -1599,6 +1606,7 @@ static void command_palette_execute_scratchpad_hide(FILE *rsp, bool from_ui, cha
 
 - (void)showActionList
 {
+    space_workflow_invalidate_focus_result();
     _content = COMMAND_PALETTE_CONTENT_ACTIONS;
     _workflowNested = false;
     _pickerAction = NULL;
@@ -1619,6 +1627,7 @@ static void command_palette_execute_scratchpad_hide(FILE *rsp, bool from_ui, cha
 
 - (void)cancelPalette:(id)sender
 {
+    space_workflow_invalidate_focus_result();
     if (_state != COMMAND_PALETTE_VIEW_LIST) {
         if (_pendingAction && _pendingAction->kind == COMMAND_PALETTE_ACTION_NATIVE) {
             if (_workflowNested) [self showActionList]; else [_panel orderOut:nil];
@@ -1635,6 +1644,7 @@ static void command_palette_execute_scratchpad_hide(FILE *rsp, bool from_ui, cha
 
 - (void)showWithFocusedWindowId:(uint32_t)focusedWid
 {
+    space_workflow_invalidate_focus_result();
     _paletteFocusedWid = focusedWid;
     [self buildPanel];
     _executing = false;
@@ -1938,6 +1948,63 @@ void command_palette_show_space_result(char *message, bool success, bool close_p
     [[command_palette_controller sharedController] showSpaceResult:result success:success closePanel:close_panel];
 }
 
+static void command_palette_deliver_sip_ipc_result(const char *message, bool success, uint64_t generation)
+{
+    char *copy = strdup(message ? message : "");
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (space_workflow_focus_result_generation() == generation) {
+            NSString *text = copy && *copy ? [NSString stringWithUTF8String:copy] : @"";
+            [[command_palette_controller sharedController] showExecutionResult:text success:success];
+        }
+        free(copy);
+    });
+}
+static void (*g_sip_ipc_deliver)(const char *, bool, uint64_t) = command_palette_deliver_sip_ipc_result;
+
+static void command_palette_sip_scratch_done(void *context, bool success, const char *message)
+{
+    uint64_t generation = *(uint64_t *)context;
+    free(context);
+    if (space_workflow_focus_result_generation() == generation) g_sip_ipc_deliver(message, success, generation);
+}
+
+static void command_palette_sip_scratch(FILE *rsp, bool from_ui, const char *label, enum sip_scratch_action action)
+{
+    if (!from_ui) {
+        if (rsp) message_sip_scratch(rsp, label, action, NULL);
+        else if (sip_scratch_request(label, action, NULL, NULL) == SIP_SCRATCH_FAILED) warn("yabai: %s\n", sip_scratch_error());
+        return;
+    }
+    space_workflow_invalidate_focus_result();
+    uint64_t *generation = malloc(sizeof(*generation));
+    if (!generation) return;
+    *generation = space_workflow_focus_result_generation();
+    if (sip_scratch_request(label, action, command_palette_sip_scratch_done, generation) == SIP_SCRATCH_FAILED) {
+        command_palette_sip_scratch_done(generation, false, sip_scratch_error());
+    }
+}
+
+static void command_palette_sip_ipc_completed(void *context, bool success, const char *message)
+{
+    struct command_palette_execution_request *request = context;
+    uint64_t generation = request->completion_generation;
+    free(request->argument);
+    free(request);
+    if (space_workflow_focus_result_generation() == generation) g_sip_ipc_deliver(message, success, generation);
+}
+
+static bool command_palette_defer_action_result(FILE *rsp, struct command_palette_execution_request *request)
+{
+    if (!message_response_is_deferred(rsp)) return false;
+    if (!message_response_attach_completion(rsp, command_palette_sip_ipc_completed, request)) {
+        // The response already belongs to another completion; never close it here.
+        warn("yabai: captured palette response already has an asynchronous owner.\n");
+        free(request->argument);
+        free(request);
+    }
+    return true;
+}
+
 void command_palette_execute_request(void *context)
 {
     struct command_palette_execution_request *request = context;
@@ -1950,6 +2017,8 @@ void command_palette_execute_request(void *context)
         return;
     }
 
+    space_workflow_invalidate_focus_result();
+    request->completion_generation = space_workflow_focus_result_generation();
     FILE *rsp = tmpfile();
     if (!rsp) {
         free(request->argument);
@@ -1961,6 +2030,7 @@ void command_palette_execute_request(void *context)
     }
 
     command_palette_execute_action(rsp, request->action, request->argument, request->from_ui, request->sid, request->wid);
+    if (command_palette_defer_action_result(rsp, request)) return;
     fflush(rsp);
     long response_length = ftell(rsp);
     rewind(rsp);

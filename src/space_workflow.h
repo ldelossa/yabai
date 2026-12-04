@@ -102,6 +102,8 @@ void space_workflow_present_picker(const char *action_identifier, enum command_p
 void command_palette_show_picker(struct space_workflow_picker_snapshot *snapshot);
 void space_workflow_destroy_picker_snapshot(struct space_workflow_picker_snapshot *snapshot);
 void space_workflow_handle_request(void *context);
+void space_workflow_invalidate_focus_result(void);
+uint64_t space_workflow_focus_result_generation(void);
 void space_workflow_handle_space_created(uint64_t sid);
 void space_workflow_destroy_snapshot(struct space_workflow_snapshot *snapshot);
 

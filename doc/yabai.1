@@ -398,6 +398,62 @@ Automatically destroy empty, non\-visible spaces.
 Runs when a window is destroyed or moved to another space, and when the visible space changes.
 .br
 The visible space and the last remaining user space on each display are never destroyed.
+.br
+Suppressed while \fIsip\-fallbacks\fP is on; enabling cleanup explicitly in that mode is rejected.
+.RE
+.sp
+\fBsip\-fallbacks\fP [\fIauto|on|off\fP]
+.RS 4
+Defaults to \fIauto\fP: use fallbacks when startup SIP protections block the scripting addition or the status check fails.
+.br
+This does not change SIP or check whether a compatible scripting addition is loaded.
+.br
+\fIon\fP forces fallbacks, \fIoff\fP keeps normal backend policy, and \fIauto\fP returns to the startup decision.
+.br
+Query without an argument to see the effective policy (\fIon\fP or \fIoff\fP).
+.br
+\fIon\fP uses per\-window Accessibility scratch visibility and direct AX frame updates, even if an SA is available.
+.br
+SA feature mutations and proxy animations are not dispatched; configured animation duration is retained but effectively zero.
+.br
+Unsupported opacity, layer, sticky, shadow, generic PiP and relative\-order requests return errors instead of false success.
+.br
+Workspace selection uses experimental Mission Control AXPress with observed completion; existing user\-owned MC, ambiguity, topology/input changes or timeout fail safely.
+.br
+CLI focus and explicit scratch visibility requests cannot be followed by chained operations; use separate requests.
+.br
+Lifecycle/reorder, cross\-display \fI\-\-switch\fP, manual MC/show\-desktop toggles and generic cross\-Space transfer remain unsupported.
+.br
+Restore all scratch members before changing mode; pending or unresolved failed scratch transactions, animations and asynchronous operations also prevent changes.
+.br
+Previously applied privileged effects and global preferences are not automatically changed.
+.RE
+.sp
+\fBscratchpad_visibility\fP [\fIauto|scripting\-addition|accessibility\fP]
+.RS 4
+Legacy selector subordinate to \fIsip\-fallbacks\fP; it cannot change the authoritative backend policy.
+.br
+\fIauto\fP follows the global mode; conflicting explicit selections are rejected.
+.br
+Querying reports the effective backend: \fIscripting\-addition\fP with the mode off, \fIaccessibility\fP with it on.
+.br
+Accessibility permission and settable window minimization are required; other application windows are not minimized.
+.br
+Dock presentation and animation follow macOS settings; SA\-backed frame animations are bypassed in Accessibility mode.
+.br
+Assignment still requires members already on the active Space (or sticky); removal requires the selected member there, with conservative synchronous readback.
+.br
+Explicit show/hide/toggle uses bounded observed AX completion; other window commands are refused while pending.
+.br
+Cross\-Space reveal has an experimental non\-SA bridged\-move candidate: every member must be observed on the captured current desktop before restore/frame/focus.
+.br
+Unsupported, partial or unobserved movement returns an error; membership and saved restore frames are retained, but partial movement is not atomically undone.
+.br
+Visibility rollback reports observed or incomplete state; delayed app events may require an explicit successful retry before automatic reconciliation or mode changes.
+.br
+Actual27.2.1 movement/AX behavior, foreground focus acceptance and exact application frame dimensions remain unverified; scratch actions use cached MC state, not MC controls.
+.br
+Restore all members before changing \fIsip\-fallbacks\fP: an SA\-ordered\-out window cannot be restored with Accessibility unminimize.
 .RE
 .sp
 \fBskip_window_focus_animation\fP [\fI<BOOL_SEL>\fP]
@@ -559,7 +615,7 @@ The given space will become visible on the selected display, without changing fo
 .br
 The given space must belong to the selected display.
 .br
-System Integrity Protection must be partially disabled.
+The normal backend requires partially disabled SIP; with \fIsip\-fallbacks\fP on, Mission Control AXPress may activate that display as part of selection rather than preserving focus.
 .RE
 .sp
 \fB\-\-label\fP [\fI<LABEL>\fP]
@@ -577,6 +633,10 @@ yabai \-m space [\fI<SPACE_SEL>\fP] \fI<COMMAND>\fP
 \fB\-\-focus\fP \fI<SPACE_SEL>\fP
 .RS 4
 Focus the given space.
+.br
+With \fIsip\-fallbacks\fP on, use the shared Mission Control backend and wait for observed arrival rather than reporting accepted input as success.
+.br
+Do not append chained commands; timeout or cancellation returns an error and may leave owned Mission Control open when safe cancellation is unavailable.
 .RE
 .sp
 \fB\-\-switch\fP \fI<SPACE_SEL>\fP
@@ -800,7 +860,9 @@ A positive/negative delta will increase/decrease the size of the left\-child.
 .RS 4
 Toggle the given property of the selected window.
 .br
-The following properties require System Integrity Protection to be partially disabled: sticky, pip, shadow, LABEL (scratchpad identifier) .
+The following properties require System Integrity Protection to be partially disabled: sticky, pip, shadow.
+.br
+Scratch label toggles use the authoritative \fIsip\-fallbacks\fP policy; Accessibility mode works with SIP enabled, subject to window and Space restrictions.
 .RE
 .sp
 \fB\-\-sub\-layer\fP \fI<LAYER>\fP
@@ -849,23 +911,31 @@ The first member initializes the shared frame, and later members are resized to 
 .br
 Resizing or moving a visible member updates the shared frame for every member.
 .br
-Assigning a window to another label removes it from its previous scratch stack.
+Assigning a visible window to another label removes it from its previous scratch stack; restore hidden members before transferring them.
 .br
 If no value is given, the window will cease to be a scratch stack member.
 .br
 A newly focused top\-level window opened while a visible scratch stack owns focus is automatically added to that stack unless an explicit rule matched it.
 .br
-Focusing or ordering in any member presents the complete stack and makes that member active.
+Focusing a member presents the complete stack and makes that member active.
+.br
+SA ordering events and genuine Accessibility Dock restore events use their respective backend; stale events do not reopen a hidden AX stack.
 .br
 Use \fI\-\-toggle <LABEL>\fP to show or hide every member of the named stack.
 .br
 Use \fI\-\-scratchpad\-show <LABEL>\fP to present a named stack and \fI\-\-scratchpad\-hide <LABEL>\fP to hide it.
 .br
-The special value \fIrecover\fP can be used to forcefully bring all scratch stack windows to the front.
+The special value \fIrecover\fP restores known Accessibility scratch members without unminimizing ordinary windows.
 .br
-This can be useful if windows become inaccessible due to a restart or crash.
+Without remembered membership after a restart, restore minimized windows from the Dock and assign them again.
 .br
-System Integrity Protection must be partially disabled.
+With \fIsip\-fallbacks\fP off and the SA available, legacy recovery also orders application windows back in to recover orphaned SA\-hidden windows.
+.br
+With \fIsip\-fallbacks\fP on, only known AX members are recovered; no SA recovery is dispatched.
+.br
+Accessibility requires no SIP changes; cross\-Space assignment/removal remain refused, while explicit reveal is an observed but runtime\-unverified candidate.
+.br
+A failed toggle is not proof that a label is missing; query membership before launching another application instance.
 .RE
 .SS "Query"
 .SS "General Syntax"
@@ -1045,7 +1115,9 @@ If multiple rules specify a value for the same property, the latter rule will en
 .br
 If the display and space properties are both set, the space property will take precedence.
 .br
-The following properties require System Integrity Protection to be partially disabled: sticky, sub\-layer, opacity, scratchpad.
+The following properties require System Integrity Protection to be partially disabled: sticky, sub\-layer, opacity.
+.br
+Scratch assignment and visibility follow \fIsip\-fallbacks\fP; Accessibility mode requires window minimization support instead of SIP changes.
 .SS "General Syntax"
 .sp
 yabai \-m rule \fI<COMMAND>\fP

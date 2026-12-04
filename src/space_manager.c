@@ -257,12 +257,14 @@ bool space_manager_toggle_gap_for_space(struct space_manager *sm, uint64_t sid)
 
 void space_manager_toggle_mission_control(uint64_t sid)
 {
+    if (sip_fallbacks_enabled()) return;
     space_manager_focus_space(sid);
     CoreDockSendNotification(CFSTR("com.apple.expose.awake"), 0);
 }
 
 void space_manager_toggle_show_desktop(uint64_t sid)
 {
+    if (sip_fallbacks_enabled()) return;
     space_manager_focus_space(sid);
     CoreDockSendNotification(CFSTR("com.apple.showdesktop.awake"), 0);
 }
@@ -677,6 +679,7 @@ uint64_t space_manager_active_space(void)
 
 void space_manager_move_window_list_to_space(uint64_t sid, uint32_t *window_list, int window_count)
 {
+    if (sip_fallbacks_enabled()) return;
     if (SLSPerformAsynchronousBridgedWindowManagementOperation) {
         CFArrayRef window_list_ref = cfarray_of_cfnumbers(window_list, sizeof(uint32_t), window_count, kCFNumberSInt32Type);
         Class cls = objc_getClass("SLSBridgedMoveWindowsToManagedSpaceOperation");
@@ -700,6 +703,7 @@ void space_manager_move_window_list_to_space(uint64_t sid, uint32_t *window_list
 
 void space_manager_move_window_to_space(uint64_t sid, struct window *window)
 {
+    if (sip_fallbacks_enabled()) return;
     if (SLSPerformAsynchronousBridgedWindowManagementOperation) {
         CFArrayRef window_list_ref = cfarray_of_cfnumbers(&window->id, sizeof(uint32_t), 1, kCFNumberSInt32Type);
         Class cls = objc_getClass("SLSBridgedMoveWindowsToManagedSpaceOperation");
@@ -761,6 +765,10 @@ static inline bool space_manager_is_space_last_user_space(uint64_t sid)
 
 static enum space_op_error space_manager_swap_space_with_space_on_display(uint32_t a_did, uint64_t a_sid, uint32_t b_did, uint64_t b_sid)
 {
+    if (sip_fallbacks_enabled()) {
+        scripting_addition_reject_sip_mode();
+        return SPACE_OP_ERROR_SCRIPTING_ADDITION;
+    }
     if (display_manager_display_is_animating(a_did)) return SPACE_OP_ERROR_DISPLAY_IS_ANIMATING;
     if (display_manager_display_is_animating(b_did)) return SPACE_OP_ERROR_DISPLAY_IS_ANIMATING;
 
@@ -817,6 +825,10 @@ static enum space_op_error space_manager_swap_space_with_space_on_display(uint32
 
 enum space_op_error space_manager_swap_space_with_space(uint64_t acting_sid, uint64_t selector_sid)
 {
+    if (sip_fallbacks_enabled()) {
+        scripting_addition_reject_sip_mode();
+        return SPACE_OP_ERROR_SCRIPTING_ADDITION;
+    }
     bool is_in_mc = mission_control_is_active();
     if (is_in_mc) return SPACE_OP_ERROR_IN_MISSION_CONTROL;
 
@@ -870,6 +882,10 @@ enum space_op_error space_manager_swap_space_with_space(uint64_t acting_sid, uin
 
 enum space_op_error space_manager_move_space_to_space(uint64_t acting_sid, uint64_t selector_sid)
 {
+    if (sip_fallbacks_enabled()) {
+        scripting_addition_reject_sip_mode();
+        return SPACE_OP_ERROR_SCRIPTING_ADDITION;
+    }
     bool is_in_mc = mission_control_is_active();
     if (is_in_mc) return SPACE_OP_ERROR_IN_MISSION_CONTROL;
 
@@ -913,6 +929,10 @@ enum space_op_error space_manager_move_space_to_space(uint64_t acting_sid, uint6
 
 enum space_op_error space_manager_move_space_to_display(struct space_manager *sm, uint64_t sid, uint32_t did)
 {
+    if (sip_fallbacks_enabled()) {
+        scripting_addition_reject_sip_mode();
+        return SPACE_OP_ERROR_SCRIPTING_ADDITION;
+    }
     bool is_in_mc = mission_control_is_active();
     if (is_in_mc) return SPACE_OP_ERROR_IN_MISSION_CONTROL;
     if (!sid)     return SPACE_OP_ERROR_MISSING_SRC;
@@ -950,6 +970,7 @@ enum space_op_error space_manager_move_space_to_display(struct space_manager *sm
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 bool space_manager_focus_space_using_gesture(uint32_t new_did, uint64_t new_sid)
 {
+    if (sip_fallbacks_enabled()) return false;
     int cur_index = space_manager_mission_control_index(display_space_id(new_did));
     int new_index = space_manager_mission_control_index(new_sid);
 
@@ -1008,6 +1029,11 @@ bool space_manager_focus_space_using_gesture(uint32_t new_did, uint64_t new_sid)
 
 enum space_op_error space_manager_focus_space(uint64_t sid)
 {
+    if (sip_fallbacks_enabled()) {
+        enum sip_focus_result result = sip_space_focus_request(sid, NULL, NULL);
+        return result == SIP_FOCUS_PENDING ? SPACE_OP_ERROR_PENDING :
+               result == SIP_FOCUS_COMPLETE ? SPACE_OP_ERROR_SAME_SPACE : SPACE_OP_ERROR_SIP_FALLBACK;
+    }
     bool is_in_mc = mission_control_is_active();
     if (is_in_mc) return SPACE_OP_ERROR_IN_MISSION_CONTROL;
 
@@ -1034,6 +1060,10 @@ enum space_op_error space_manager_focus_space(uint64_t sid)
 
 enum space_op_error space_manager_switch_space(uint64_t sid)
 {
+    if (sip_fallbacks_enabled()) {
+        scripting_addition_reject_sip_mode();
+        return SPACE_OP_ERROR_SCRIPTING_ADDITION;
+    }
     bool is_in_mc = mission_control_is_active();
     if (is_in_mc) return SPACE_OP_ERROR_IN_MISSION_CONTROL;
 
@@ -1061,6 +1091,10 @@ enum space_op_error space_manager_switch_space(uint64_t sid)
 
 enum space_op_error space_manager_destroy_space(uint64_t sid)
 {
+    if (sip_fallbacks_enabled()) {
+        scripting_addition_reject_sip_mode();
+        return SPACE_OP_ERROR_SCRIPTING_ADDITION;
+    }
     bool is_in_mc = mission_control_is_active();
     if (is_in_mc) return SPACE_OP_ERROR_IN_MISSION_CONTROL;
 
@@ -1087,6 +1121,10 @@ enum space_op_error space_manager_destroy_space(uint64_t sid)
 
 enum space_op_error space_manager_add_space(uint64_t sid)
 {
+    if (sip_fallbacks_enabled()) {
+        scripting_addition_reject_sip_mode();
+        return SPACE_OP_ERROR_SCRIPTING_ADDITION;
+    }
     bool is_in_mc = mission_control_is_active();
     if (is_in_mc) return SPACE_OP_ERROR_IN_MISSION_CONTROL;
     if (!sid)     return SPACE_OP_ERROR_MISSING_SRC;

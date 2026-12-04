@@ -482,6 +482,11 @@ void display_manager_focus_display(uint32_t did, uint64_t sid)
 
 enum space_op_error display_manager_focus_space(uint32_t did, uint64_t sid)
 {
+    if (sip_fallbacks_enabled()) {
+        enum sip_focus_result result = sip_space_focus_request_for_display(sid, did, NULL, NULL);
+        return result == SIP_FOCUS_PENDING ? SPACE_OP_ERROR_PENDING :
+               result == SIP_FOCUS_COMPLETE ? SPACE_OP_ERROR_SAME_SPACE : SPACE_OP_ERROR_SIP_FALLBACK;
+    }
     bool is_in_mc = mission_control_is_active();
     if (is_in_mc) return SPACE_OP_ERROR_IN_MISSION_CONTROL;
 

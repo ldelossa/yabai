@@ -288,6 +288,9 @@ int main(int argc, char **argv)
         error("yabai: could not acquire lock-file! abort..\n");
     }
 
+    // Resolve the default before events, manager startup or yabairc can use it.
+    sip_fallbacks_initialize(scripting_addition_is_sip_friendly());
+
     if (!event_loop_begin(&g_event_loop)) {
         error("yabai: could not start event loop! abort..\n");
     }

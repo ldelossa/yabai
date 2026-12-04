@@ -276,7 +276,36 @@ Global Settings
 *space_cleaner* ['<BOOL_SEL>']::
     Automatically destroy empty, non-visible spaces. +
     Runs when a window is destroyed or moved to another space, and when the visible space changes. +
-    The visible space and the last remaining user space on each display are never destroyed.
+    The visible space and the last remaining user space on each display are never destroyed. +
+    Suppressed while 'sip-fallbacks' is on; enabling cleanup explicitly in that mode is rejected.
+
+*sip-fallbacks* ['auto|on|off']::
+    Defaults to 'auto': use fallbacks when startup SIP protections block the scripting addition or the status check fails. +
+    This does not change SIP or check whether a compatible scripting addition is loaded. +
+    'on' forces fallbacks, 'off' keeps normal backend policy, and 'auto' returns to the startup decision. +
+    Query without an argument to see the effective policy ('on' or 'off'). +
+    'on' uses per-window Accessibility scratch visibility and direct AX frame updates, even if an SA is available. +
+    SA feature mutations and proxy animations are not dispatched; configured animation duration is retained but effectively zero. +
+    Unsupported opacity, layer, sticky, shadow, generic PiP and relative-order requests return errors instead of false success. +
+    Workspace selection uses experimental Mission Control AXPress with observed completion; existing user-owned MC, ambiguity, topology/input changes or timeout fail safely. +
+    CLI focus and explicit scratch visibility requests cannot be followed by chained operations; use separate requests. +
+    Lifecycle/reorder, cross-display '--switch', manual MC/show-desktop toggles and generic cross-Space transfer remain unsupported. +
+    Restore all scratch members before changing mode; pending or unresolved failed scratch transactions, animations and asynchronous operations also prevent changes. +
+    Previously applied privileged effects and global preferences are not automatically changed.
+
+*scratchpad_visibility* ['auto|scripting-addition|accessibility']::
+    Legacy selector subordinate to 'sip-fallbacks'; it cannot change the authoritative backend policy. +
+    'auto' follows the global mode; conflicting explicit selections are rejected. +
+    Querying reports the effective backend: 'scripting-addition' with the mode off, 'accessibility' with it on. +
+    Accessibility permission and settable window minimization are required; other application windows are not minimized. +
+    Dock presentation and animation follow macOS settings; SA-backed frame animations are bypassed in Accessibility mode. +
+    Assignment still requires members already on the active Space (or sticky); removal requires the selected member there, with conservative synchronous readback. +
+    Explicit show/hide/toggle uses bounded observed AX completion; other window commands are refused while pending. +
+    Cross-Space reveal has an experimental non-SA bridged-move candidate: every member must be observed on the captured current desktop before restore/frame/focus. +
+    Unsupported, partial or unobserved movement returns an error; membership and saved restore frames are retained, but partial movement is not atomically undone. +
+    Visibility rollback reports observed or incomplete state; delayed app events may require an explicit successful retry before automatic reconciliation or mode changes. +
+    Actual27.2.1 movement/AX behavior, foreground focus acceptance and exact application frame dimensions remain unverified; scratch actions use cached MC state, not MC controls. +
+    Restore all members before changing 'sip-fallbacks': an SA-ordered-out window cannot be restored with Accessibility unminimize.
 
 *skip_window_focus_animation* ['<BOOL_SEL>']::
     Bypass macOS space animation when an application or window on an inactive space is focused. +
@@ -379,7 +408,7 @@ COMMAND
 *--space* '<SPACE_SEL>'::
     The given space will become visible on the selected display, without changing focus. +
     The given space must belong to the selected display. +
-    System Integrity Protection must be partially disabled.
+    The normal backend requires partially disabled SIP; with 'sip-fallbacks' on, Mission Control AXPress may activate that display as part of selection rather than preserving focus.
 
 *--label* ['<LABEL>']::
     Label the selected display, allowing that label to be used as an alias in commands that take a `DISPLAY_SEL` parameter. +
@@ -397,7 +426,9 @@ COMMAND
 ^^^^^^^
 
 *--focus* '<SPACE_SEL>'::
-    Focus the given space.
+    Focus the given space. +
+    With 'sip-fallbacks' on, use the shared Mission Control backend and wait for observed arrival rather than reporting accepted input as success. +
+    Do not append chained commands; timeout or cancellation returns an error and may leave owned Mission Control open when safe cancellation is unavailable.
 
 *--switch* '<SPACE_SEL>'::
     The selected space will always be the currently focused space. +
@@ -533,7 +564,8 @@ COMMAND
 
 *--toggle* 'float|sticky|pip|shadow|split|zoom-parent|zoom-fullscreen|windowed-fullscreen|native-fullscreen|expose|<LABEL>'::
     Toggle the given property of the selected window. +
-    The following properties require System Integrity Protection to be partially disabled: sticky, pip, shadow, LABEL (scratchpad identifier) .
+    The following properties require System Integrity Protection to be partially disabled: sticky, pip, shadow. +
+    Scratch label toggles use the authoritative 'sip-fallbacks' policy; Accessibility mode works with SIP enabled, subject to window and Space restrictions.
 
 *--sub-layer* '<LAYER>'::
     Set the stacking sub-layer of the selected window. +
@@ -560,15 +592,19 @@ COMMAND
     Multiple windows assigned the same label are placed in one floating stack with a shared frame. +
     The first member initializes the shared frame, and later members are resized to match it. +
     Resizing or moving a visible member updates the shared frame for every member. +
-    Assigning a window to another label removes it from its previous scratch stack. +
+    Assigning a visible window to another label removes it from its previous scratch stack; restore hidden members before transferring them. +
     If no value is given, the window will cease to be a scratch stack member. +
     A newly focused top-level window opened while a visible scratch stack owns focus is automatically added to that stack unless an explicit rule matched it. +
-    Focusing or ordering in any member presents the complete stack and makes that member active. +
+    Focusing a member presents the complete stack and makes that member active. +
+    SA ordering events and genuine Accessibility Dock restore events use their respective backend; stale events do not reopen a hidden AX stack. +
     Use '--toggle <LABEL>' to show or hide every member of the named stack. +
     Use '--scratchpad-show <LABEL>' to present a named stack and '--scratchpad-hide <LABEL>' to hide it. +
-    The special value 'recover' can be used to forcefully bring all scratch stack windows to the front. +
-    This can be useful if windows become inaccessible due to a restart or crash. +
-    System Integrity Protection must be partially disabled.
+    The special value 'recover' restores known Accessibility scratch members without unminimizing ordinary windows. +
+    Without remembered membership after a restart, restore minimized windows from the Dock and assign them again. +
+    With 'sip-fallbacks' off and the SA available, legacy recovery also orders application windows back in to recover orphaned SA-hidden windows. +
+    With 'sip-fallbacks' on, only known AX members are recovered; no SA recovery is dispatched. +
+    Accessibility requires no SIP changes; cross-Space assignment/removal remain refused, while explicit reveal is an observed but runtime-unverified candidate. +
+    A failed toggle is not proof that a label is missing; query membership before launching another application instance.
 
 Query
 ~~~~~~
@@ -720,7 +756,8 @@ Rule
 All rules that match the given filter will be applied in the order they were registered. +
 If multiple rules specify a value for the same property, the latter rule will end up overriding that value. +
 If the display and space properties are both set, the space property will take precedence. +
-The following properties require System Integrity Protection to be partially disabled: sticky, sub-layer, opacity, scratchpad.
+The following properties require System Integrity Protection to be partially disabled: sticky, sub-layer, opacity. +
+Scratch assignment and visibility follow 'sip-fallbacks'; Accessibility mode requires window minimization support instead of SIP changes.
 
 General Syntax
 ^^^^^^^^^^^^^^

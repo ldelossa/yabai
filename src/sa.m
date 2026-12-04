@@ -4,7 +4,7 @@
 #include <time.h>
 
 // SA requests run on the event loop, but keep diagnostics local to each caller.
-enum sa_error { SA_ERROR_NONE, SA_ERROR_CONNECTION, SA_ERROR_HANDSHAKE, SA_ERROR_VERSION, SA_ERROR_CAPABILITY, SA_ERROR_TRANSPORT };
+enum sa_error { SA_ERROR_NONE, SA_ERROR_CONNECTION, SA_ERROR_HANDSHAKE, SA_ERROR_VERSION, SA_ERROR_CAPABILITY, SA_ERROR_TRANSPORT, SA_ERROR_SIP_FALLBACKS };
 static _Thread_local enum sa_error g_sa_error;
 static _Thread_local uint32_t g_sa_missing_attributes;
 
@@ -19,8 +19,15 @@ const char *scripting_addition_error_message(void)
         snprintf(message, sizeof(message), "The scripting addition lacks required capabilities (missing 0x%02X); this macOS/Dock build does not support this operation.", g_sa_missing_attributes);
         return message;
     case SA_ERROR_TRANSPORT: return "Communication with the scripting addition failed.";
+    case SA_ERROR_SIP_FALLBACKS: return sip_fallbacks_unsupported_message();
     default: return "The scripting addition could not complete the operation.";
     }
+}
+
+bool scripting_addition_reject_sip_mode(void)
+{
+    g_sa_error = SA_ERROR_SIP_FALLBACKS;
+    return false;
 }
 
 extern int csr_get_active_config(uint32_t *config);
@@ -348,6 +355,25 @@ out:
     return result;
 }
 
+// Probe only: never install, inject or restart anything, and do not clobber a
+// previous caller's diagnostics. Direct window ordering needs no pattern bits.
+static bool scripting_addition_available_with_query(bool (*query)(char *, uint32_t *))
+{
+    enum sa_error saved_error = g_sa_error;
+    uint32_t saved_missing = g_sa_missing_attributes;
+    char version[SA_HANDSHAKE_VERSION_MAX] = {0};
+    uint32_t attributes = 0;
+    bool available = query(version, &attributes) && string_equals(version, OSAX_VERSION);
+    g_sa_error = saved_error;
+    g_sa_missing_attributes = saved_missing;
+    return available;
+}
+
+bool scripting_addition_available(void)
+{
+    return scripting_addition_available_with_query(scripting_addition_request_handshake);
+}
+
 static bool scripting_addition_preflight(uint32_t required, bool (*query)(char *, uint32_t *))
 {
     g_sa_error = SA_ERROR_NONE;
@@ -407,20 +433,16 @@ static int scripting_addition_perform_validation(void)
     return 0;
 }
 
-static bool scripting_addition_is_sip_friendly(void)
+static bool scripting_addition_is_sip_friendly_with_query(int (*read_config)(uint32_t *))
 {
     uint32_t config = 0;
-    csr_get_active_config(&config);
+    const uint32_t required = CSR_ALLOW_UNRESTRICTED_FS | CSR_ALLOW_TASK_FOR_PID;
+    return read_config(&config) == 0 && (config & required) == required;
+}
 
-    if (!(config & CSR_ALLOW_UNRESTRICTED_FS)) {
-        return false;
-    }
-
-    if (!(config & CSR_ALLOW_TASK_FOR_PID)) {
-        return false;
-    }
-
-    return true;
+static bool scripting_addition_is_sip_friendly(void)
+{
+    return scripting_addition_is_sip_friendly_with_query(csr_get_active_config);
 }
 
 #ifdef __arm64__
@@ -528,7 +550,7 @@ out:
 #define pack(v) memcpy(bytes+length, &v, sizeof(v)); length += sizeof(v)
 #define sa_payload_send(op) *(int16_t*)bytes = length-sizeof(length), bytes[sizeof(length)] = op, scripting_addition_send_bytes(bytes, length)
 
-static bool scripting_addition_send_bytes(char *bytes, int length)
+static bool scripting_addition_transport_bytes(char *bytes, int length)
 {
     enum sa_opcode opcode = (unsigned char)bytes[sizeof(int16_t)];
     if (!scripting_addition_preflight(sa_required_attributes(opcode), scripting_addition_request_handshake)) return false;
@@ -553,6 +575,15 @@ static bool scripting_addition_send_bytes(char *bytes, int length)
     }
 
     return result;
+}
+
+// Tests replace transport itself, so a policy regression cannot reach the live SA.
+static bool (*g_sa_payload_transport)(char *, int) = scripting_addition_transport_bytes;
+
+static bool scripting_addition_send_bytes(char *bytes, int length)
+{
+    if (sip_fallbacks_enabled()) return scripting_addition_reject_sip_mode();
+    return g_sa_payload_transport(bytes, length);
 }
 
 bool scripting_addition_focus_space(uint64_t sid)
@@ -701,6 +732,7 @@ bool scripting_addition_order_window(uint32_t a_wid, int order, uint32_t b_wid)
 extern int g_connection;
 bool scripting_addition_order_window_in(uint32_t *window_list, int window_count)
 {
+    if (sip_fallbacks_enabled()) return scripting_addition_reject_sip_mode();
     uint32_t dummy_wid = 0;
     uint8_t ordered_in = 0;
 
