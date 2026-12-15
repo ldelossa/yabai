@@ -214,8 +214,17 @@ def check_core(report):
         matches = [p for p in source_profiles() if p["uuid"] == report["uuid"].lower() and
                    hex(p["subtype"]) == report["subtype"] and
                    ("build" not in report or p["build"] == report["build"])]
-        if len(matches) != 1:
+        if not matches:
             return False
+        if len(matches) > 1:
+            if "build" in report:
+                return False  # duplicate rows for the same build+uuid
+            # Offline UUID check: a UUID may be shared across builds (26C62 reuses 26C60's
+            # UUID). Accept only when every matching profile agrees on the full code layout.
+            def layout(p):
+                return tuple(p["offsets"][n] for n in CORE) + (p["pointer_slot"],)
+            if len({layout(p) for p in matches}) != 1:
+                return False
         profile = matches[0]
         for name in CORE:
             entry = report["patterns"][name]

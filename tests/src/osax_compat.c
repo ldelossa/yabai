@@ -74,15 +74,19 @@ TEST_FUNC(osax_beta_profiles_are_strict, {
     uuid_t beta1;
     uuid_t beta2;
     uuid_t beta3;
+    uuid_t beta4;
     uuid_parse(DOCK_27_3_UUID, beta1);
     uuid_parse(DOCK_27_3_BETA2_UUID, beta2);
     uuid_parse(DOCK_27_3_BETA3_UUID, beta3);
+    uuid_parse(DOCK_27_3_BETA4_UUID, beta4);
     const struct sa_dock_27_3_profile *first = sa_dock_27_3_profile_for(27, 3, DOCK_27_3_SUBTYPE, DOCK_27_3_BUILD, beta1);
     const struct sa_dock_27_3_profile *second = sa_dock_27_3_profile_for(27, 3, DOCK_27_3_BETA2_SUBTYPE, DOCK_27_3_BETA2_BUILD, beta2);
     const struct sa_dock_27_3_profile *third = sa_dock_27_3_profile_for(27, 3, DOCK_27_3_BETA3_SUBTYPE, DOCK_27_3_BETA3_BUILD, beta3);
+    const struct sa_dock_27_3_profile *fourth = sa_dock_27_3_profile_for(27, 3, DOCK_27_3_BETA4_SUBTYPE, DOCK_27_3_BETA4_BUILD, beta4);
     TEST_CHECK(first != NULL, true);
     TEST_CHECK(second != NULL, true);
     TEST_CHECK(third != NULL, true);
+    TEST_CHECK(fourth != NULL, true);
     if (first && second) {
         TEST_CHECK(first != second, true);
         TEST_CHECK(first->add_space_offset == DOCK_27_3_ADD_SPACE_OFFSET, true);
@@ -102,9 +106,21 @@ TEST_FUNC(osax_beta_profiles_are_strict, {
         // 26C60 keeps the 26C5047e code layout but a different UUID/build.
         TEST_CHECK(third->pointer_slot_offset == second->pointer_slot_offset, true);
     }
+    if (fourth) {
+        TEST_CHECK(fourth != first && fourth != second && fourth != third, true);
+        TEST_CHECK(fourth->dock_spaces_offset == DOCK_27_3_BETA4_DOCK_SPACES_OFFSET, true);
+        TEST_CHECK(fourth->add_space_offset == DOCK_27_3_BETA4_ADD_SPACE_OFFSET, true);
+        TEST_CHECK(fourth->remove_space_offset == DOCK_27_3_BETA4_REMOVE_SPACE_OFFSET, true);
+        TEST_CHECK(fourth->pointer_slot_offset == DOCK_27_3_BETA4_POINTER_SLOT_OFFSET, true);
+        // 26C62 keeps the 26C60 UUID and code layout; only the build string differs.
+        TEST_CHECK(fourth->pointer_slot_offset == third->pointer_slot_offset, true);
+    }
     TEST_CHECK(sa_dock_27_3_matches(27, 3, DOCK_27_3_BETA2_SUBTYPE, DOCK_27_3_BETA2_BUILD, beta2), true);
     TEST_CHECK(sa_dock_27_3_matches(27, 3, DOCK_27_3_BETA3_SUBTYPE, DOCK_27_3_BETA3_BUILD, beta3), true);
     TEST_CHECK(sa_dock_27_3_matches(27, 3, DOCK_27_3_BETA3_SUBTYPE, DOCK_27_3_BETA2_BUILD, beta3), false);
+    TEST_CHECK(sa_dock_27_3_matches(27, 3, DOCK_27_3_BETA4_SUBTYPE, DOCK_27_3_BETA4_BUILD, beta4), true);
+    TEST_CHECK(sa_dock_27_3_matches(27, 3, DOCK_27_3_BETA4_SUBTYPE, DOCK_27_3_BETA4_BUILD, beta1), false);
+    TEST_CHECK(sa_dock_27_3_matches(27, 3, DOCK_27_3_BETA4_SUBTYPE, "future", beta4), false);
     TEST_CHECK(sa_dock_27_3_matches(27, 3, DOCK_27_3_SUBTYPE, DOCK_27_3_BUILD, beta2), false);
     TEST_CHECK(sa_dock_27_3_matches(27, 3, DOCK_27_3_SUBTYPE, DOCK_27_3_BETA2_BUILD, beta1), false);
     TEST_CHECK(sa_dock_27_3_matches(27, 3, 0x8000000c, DOCK_27_3_BETA2_BUILD, beta2), false);

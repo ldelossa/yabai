@@ -44,8 +44,8 @@ class OfflineCheckerTests(unittest.TestCase):
 
     def test_both_exact_profiles_and_optional_build(self):
         profiles = source_profiles()
-        self.assertEqual({p['build'] for p in profiles}, {'26C5035r', '26C5047e', '26C60'})
-        self.assertEqual(len(profiles), 3)
+        self.assertEqual({p['build'] for p in profiles}, {'26C5035r', '26C5047e', '26C60', '26C62'})
+        self.assertEqual(len(profiles), 4)
         self.assertNotEqual(profiles[0]['pointer_slot'], profiles[1]['pointer_slot'])
         for profile in profiles:
             report = self.profile_report(profile)
@@ -58,9 +58,13 @@ class OfflineCheckerTests(unittest.TestCase):
         for i, profile in enumerate(profiles):
             good = self.profile_report(profile)
             other = profiles[(i + 1) % len(profiles)]
-            for field, value in [('uuid', other['uuid']), ('build', other['build']),
-                                 ('build', 'future'), ('uuid', '00000000-0000-0000-0000-000000000000'),
-                                 ('subtype', '0x8000000c'), ('subtype', '0x2'), ('arch', 'arm64e.x1')]:
+            combos = [('build', 'future'), ('uuid', '00000000-0000-0000-0000-000000000000'),
+                      ('subtype', '0x8000000c'), ('subtype', '0x2'), ('arch', 'arm64e.x1')]
+            # Cross-combine with the neighbouring profile only when it actually differs:
+            # 26C62 reuses 26C60's UUID and layout, so swapping those fields is a valid identity.
+            if other['uuid'] != profile['uuid']:
+                combos.extend([('uuid', other['uuid']), ('build', other['build'])])
+            for field, value in combos:
                 report = copy.deepcopy(good)
                 report[field] = value
                 self.assertFalse(check_core(report), (profile['build'], field, value))
